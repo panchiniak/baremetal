@@ -101,7 +101,7 @@ Vagrant.configure("2") do |config|
   host_port_8983 = 9191
   host_port_8890 = 8890
   host_port_8585 = 8585
-  host_port_8443 = 65535
+  host_port_8443 = 9443
   host_port_5000 = 5000
 
   # ── Multi‑machine support via .baremetal-machines.yml ────────────────────
@@ -224,7 +224,7 @@ Vagrant.configure("2") do |config|
       p8983  = machine_port(machine_cfg, "host_port_8983", 9191)
       p8890  = machine_port(machine_cfg, "host_port_8890", 8890)
       p8585  = machine_port(machine_cfg, "host_port_8585", 8585)
-      p8443  = machine_port(machine_cfg, "host_port_8443", 65535)
+      p8443  = machine_port(machine_cfg, "host_port_8443", 9443)
       p5000  = machine_port(machine_cfg, "host_port_5000", 5000)
       fixed_ip = machine_cfg.is_a?(Hash) ? machine_cfg["fixed_ip"] : nil
       fixed_ip_public = machine_cfg.is_a?(Hash) ? machine_cfg["fixed_ip_public"] : nil

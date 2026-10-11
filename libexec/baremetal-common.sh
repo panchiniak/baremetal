@@ -326,9 +326,9 @@ baremetal_yaml_remove_machine() {
 baremetal_base_ports() {
   local web_std="${1:-true}"
   if [ "$web_std" = "true" ]; then
-    echo "2222 80 443 8282 8383 9004 9191 8890 8585 65535 5000"
+    echo "2222 80 443 8282 8383 9004 9191 8890 8585 9443 5000"
   else
-    echo "2222 8080 8443 8282 8383 9004 9191 8890 8585 65535 5000"
+    echo "2222 8080 8443 8282 8383 9004 9191 8890 8585 9443 5000"
   fi
 }
 
@@ -341,32 +341,58 @@ baremetal_port_used() {
   return 1
 }
 
-# Allocate the next free host port starting from candidate.
-# If candidate > 65535 the search wraps downward from 65534.
+# Second gate on top of the registry: check whether a TCP port is currently
+# listened on by anything on the host (another baremetal installation's VMs,
+# unrelated services, ...). The registry only knows this installation's
+# machines, so ports held by foreign listeners would otherwise be allocated
+# again and make 'vagrant up' fail with a forwarded-port collision.
+# Returns 0 (in use) when a listener is found, 1 otherwise. Degrades to 1
+# (assume free, registry-only behaviour) when 'ss' is not available.
+baremetal_port_listening() {
+  local port="$1"
+  if ! command -v ss >/dev/null 2>&1; then
+    return 1
+  fi
+  # ss -ltnH prints e.g. '0.0.0.0:2222' or '[::]:2222' in the Local
+  # Address:Port column (field 4). Strip a leading '[' and match the
+  # trailing ':port' so both IPv4 and IPv6 listeners are caught.
+  ss -ltnH 2>/dev/null | awk '{print $4}' | sed 's/^\[//' | grep -qx ".*:${port}$"
+}
+
+# A port is unavailable when this registry already uses it or something on
+# the host is currently listening on it.
+baremetal_port_unavailable() {
+  baremetal_port_used "$1" || baremetal_port_listening "$1"
+}
+
+# Allocate the next free host port starting from candidate, skipping ports
+# already used by this registry and ports currently listened on by anything
+# on the host. If the upward search hits the 65535 ceiling it wraps and
+# searches downward from 65534.
 baremetal_next_free_port() {
   local candidate="$1"
   local port="$candidate"
 
-  if [ "$port" -gt 65535 ]; then
-    # Overflow: search downward from 65534.
-    port=65534
-    while [ "$port" -ge 1024 ] && baremetal_port_used "$port"; do
-      port=$((port - 1))
-    done
-    if [ "$port" -lt 1024 ]; then
-      baremetal_log "ERROR: No free ports available (searched 1024–65534)"
-      exit 1
-    fi
-  else
-    while baremetal_port_used "$port"; do
-      port=$((port + 1))
-      if [ "$port" -gt 65535 ]; then
-        baremetal_log "ERROR: No free ports available above $candidate"
-        exit 1
-      fi
-    done
+  while [ "$port" -le 65535 ] && baremetal_port_unavailable "$port"; do
+    port=$((port + 1))
+  done
+
+  if [ "$port" -le 65535 ]; then
+    echo "$port"
+    return 0
+  fi
+
+  # Wrapped past the ceiling: search downward from 65534.
+  port=65534
+  while [ "$port" -ge 1024 ] && baremetal_port_unavailable "$port"; do
+    port=$((port - 1))
+  done
+  if [ "$port" -lt 1024 ]; then
+    baremetal_log "ERROR: No free ports available (searched 1024–65535)"
+    return 1
   fi
   echo "$port"
+  return 0
 }
 
 # Allocate all ports for a new machine.
@@ -374,16 +400,24 @@ baremetal_next_free_port() {
 baremetal_allocate_ports() {
   local web_std="${1:-true}"
 
-  # If no machines exist yet, use base ports.
+  # If no machines exist yet, start from the base ports. The candidates
+  # still go through baremetal_next_free_port so the second gate (live
+  # listening sockets) applies to the very first machine too: another
+  # baremetal installation or an unrelated service on the same host may
+  # already hold the base ports.
   if ! baremetal_yaml_exists || [ -z "$(baremetal_yaml_list_names)" ]; then
-    baremetal_base_ports "$web_std"
+    local bases b_ssh b_80 b_443 b_8080 b_8081 b_9001 b_8983 b_8890 b_8585 b_8443 b_5000
+    bases="$(baremetal_base_ports "$web_std")"
+    # shellcheck disable=SC2086
+    read -r b_ssh b_80 b_443 b_8080 b_8081 b_9001 b_8983 b_8890 b_8585 b_8443 b_5000 <<< "$bases"
+    echo "$(baremetal_next_free_port "$b_ssh") $(baremetal_next_free_port "$b_80") $(baremetal_next_free_port "$b_443") $(baremetal_next_free_port "$b_8080") $(baremetal_next_free_port "$b_8081") $(baremetal_next_free_port "$b_9001") $(baremetal_next_free_port "$b_8983") $(baremetal_next_free_port "$b_8890") $(baremetal_next_free_port "$b_8585") $(baremetal_next_free_port "$b_8443") $(baremetal_next_free_port "$b_5000")"
     return
   fi
 
   # Find the max used port for each port type and add 1.
   local max_ssh max_80 max_443 max_8080 max_8081 max_9001 max_8983 max_8890 max_8585 max_8443 max_5000
   max_ssh=2222; max_80=80; max_443=443; max_8080=8282; max_8081=8383
-  max_9001=9004; max_8983=9191; max_8890=8890; max_8585=8585; max_8443=65535
+  max_9001=9004; max_8983=9191; max_8890=8890; max_8585=8585; max_8443=9443
   max_5000=5000
 
   # Read all existing ports to find max per guest-port mapping.
@@ -892,9 +926,9 @@ baremetal_run_list() {
   fi
 
   printf '\n'
-  printf '  %-20s %-10s %-8s %-18s %-18s %-8s %s\n' 'NAME' 'STATE' 'SSH' 'FIXED IP' 'PUBLIC IP' 'STAMINA' 'PORTS'
-  printf '  %-20s %-10s %-8s %-18s %-18s %-8s %s\n' \
-    '────────────────────' '──────────' '────────' '──────────────────' '──────────────────' '────────' '─────'
+  printf '  %-20s %-10s %-8s %-18s %-24s %-8s %s\n' 'NAME' 'STATE' 'SSH' 'FIXED IP' 'PUBLIC IP' 'STAMINA' 'PORTS'
+  printf '  %-20s %-10s %-8s %-18s %-24s %-8s %s\n' \
+    '────────────────────' '──────────' '────────' '──────────────────' '────────────────────────' '────────' '─────'
 
   while IFS= read -r name; do
     [ -z "$name" ] && continue
@@ -911,14 +945,48 @@ baremetal_run_list() {
     local fixed_ip
     fixed_ip="$(baremetal_yaml_get_fixed_ip "$name")"
     fixed_ip="${fixed_ip:--}"
-    local fixed_ip_public
+    local fixed_ip_public public_ip_display="-"
     fixed_ip_public="$(baremetal_yaml_get_fixed_ip_public "$name")"
-    fixed_ip_public="${fixed_ip_public:--}"
+    if [ "$fixed_ip_public" = "dhcp" ]; then
+      public_ip_display="dhcp"
+      # While the machine runs, report the IPv4 its bridged adapter (NIC 3)
+      # actually received from the router's DHCP.
+      if [ "${state:-unknown}" = "running" ] && [ -f "$VAGRANT_DIR/.vagrant/machines/$name/virtualbox/id" ]; then
+        local live_ip=""
+        # Preferred: Guest Additions report per-adapter IPs (fast, host-side).
+        if command -v VBoxManage >/dev/null 2>&1; then
+          local vm_uuid
+          vm_uuid="$(cat "$VAGRANT_DIR/.vagrant/machines/$name/virtualbox/id" 2>/dev/null || true)"
+          if [ -n "$vm_uuid" ]; then
+            live_ip="$(VBoxManage guestproperty enumerate "$vm_uuid" \
+              --patterns '/VirtualBox/GuestInfo/Net/2/V4/IP' 2>/dev/null \
+              | sed -n 's/.*value: \([0-9.]*\).*/\1/p' | head -1)" || true
+          fi
+        fi
+        # Fallback: ask the guest over plain SSH (vagrant ssh would pollute
+        # stdout with the Vagrantfile's config lines). The bridged adapter is
+        # the one whose IPv4 is neither the NAT network (10.0.2.x) nor the
+        # host-only network (192.168.56.x).
+        if [ -z "$live_ip" ] && [ -n "${ssh_port:-}" ]; then
+          live_ip="$(ssh -p "$ssh_port" \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=8 -o LogLevel=ERROR \
+            vagrant@127.0.0.1 'hostname -I' 2>/dev/null \
+            | tr ' ' '\n' \
+            | grep -vE '^(10\.0\.2\.|192\.168\.56\.)' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+            | head -1)" || true
+        fi
+        [ -n "$live_ip" ] && public_ip_display="$live_ip (dhcp)"
+      fi
+    elif [ -n "$fixed_ip_public" ]; then
+      public_ip_display="$fixed_ip_public (fixed)"
+    fi
     local stamina
     stamina="$(baremetal_yaml_get_stamina "$name")"
     stamina="${stamina:-global}"
     local ports_info="${host_port_80}:80, ${host_port_443}:443, ..."
-    printf '  %-20s %-10s %-8s %-18s %-18s %-8s %s\n' "$name" "${state:-unknown}" "${ssh_port:-?}" "$fixed_ip" "$fixed_ip_public" "$stamina" "$ports_info"
+    printf '  %-20s %-10s %-8s %-18s %-24s %-8s %s\n' "$name" "${state:-unknown}" "${ssh_port:-?}" "$fixed_ip" "$public_ip_display" "$stamina" "$ports_info"
   done <<< "$(baremetal_yaml_list_names)"
 
   printf '\n'
@@ -1068,7 +1136,7 @@ baremetal_run_sync() {
   host_port_8983="${host_port_8983:-9191}"
   host_port_8890="${host_port_8890:-8890}"
   host_port_8585="${host_port_8585:-8585}"
-  host_port_8443="${host_port_8443:-65535}"
+  host_port_8443="${host_port_8443:-9443}"
   host_port_5000="${host_port_5000:-5000}"
 
   baremetal_log "Synced ports from 'default' VM:"
