@@ -249,6 +249,11 @@ Vagrant.configure("2") do |config|
         vm.vm.box = vm_box
         vm.disksize.size = machine_disk
 
+        # Bind Vagrant's implicit SSH forward to the registry ssh_port as
+        # well; otherwise it always uses the default 2222 and collides with
+        # other machines' ports when several VMs run at once.
+        vm.ssh.port = ssh_p
+
         # Give the guest a unique hostname derived from its baremetal
         # identifier. Vagrant hostnames must be a valid DNS label: lowercase
         # letters, digits and hyphens only (underscores are not allowed).
