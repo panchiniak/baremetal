@@ -1213,8 +1213,13 @@ Commands:
   connect  <origin-ip> <target-ip> [--sudo]
                     Set up SSH key auth from origin VM to target VM.
                     --sudo also enables passwordless sudo on the target.
+  install-dependencies [--low-stamina|--high-stamina] [--skip-vagrant]
+                    Install what 'baremetal up' needs on a fresh host
+                    (ruby, Vagrant, VirtualBox, SSH key, ansible/vagrant/.env).
+                    Idempotent; the legacy install.sh keeps working too.
 
 Examples:
+  baremetal install-dependencies Prepare a fresh machine, then 'baremetal up'.
   baremetal up dev1              Create and start a VM named 'dev1'.
   baremetal up dev1 --fixed-ip   Same, but with a static private IP.
   baremetal up dev1 --fixed-ip-public
@@ -1321,6 +1326,9 @@ baremetal_main() {
       ;;
     connect)
       baremetal_run_connect "$@"
+      ;;
+    install-dependencies)
+      baremetal_run_install_dependencies "$@"
       ;;
     help|-h|--help)
       baremetal_run_help
