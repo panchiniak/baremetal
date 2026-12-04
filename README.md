@@ -48,7 +48,7 @@ On a newly cloned checkout, run:
 ./baremetal up libretranslate --fixed-ip-public
 ```
 
-It installs only what is missing (ruby, Vagrant from the HashiCorp apt repo,
+It installs only what is missing (ruby, Vagrant from the HashiCorp apt repo, the `vagrant-disksize` plugin,
 VirtualBox, helper tools), creates an SSH key if you have none, and writes
 `ansible/vagrant/.env` without overwriting existing values.  Run it as your
 regular user; it uses `sudo` for apt.  Debian/Ubuntu hosts only.  The legacy

@@ -142,6 +142,18 @@ baremetal_idep_install_virtualbox() {
   baremetal_idep_root apt-get install -y virtualbox
 }
 
+# The Vagrantfile uses `vm.disksize.size`, provided by the vagrant-disksize
+# plugin.  Plugins are per-user, so install it as the operator, not root.
+baremetal_idep_install_vagrant_plugins() {
+  command -v vagrant >/dev/null 2>&1 || return 0
+  if baremetal_idep_as_user vagrant plugin list 2>/dev/null | grep -q '^vagrant-disksize '; then
+    baremetal_idep_log "Vagrant plugin vagrant-disksize already installed. Skipping."
+    return 0
+  fi
+  baremetal_idep_log "Installing Vagrant plugin vagrant-disksize."
+  baremetal_idep_as_user vagrant plugin install vagrant-disksize
+}
+
 baremetal_run_install_dependencies() {
   local stamina="high" skip_vagrant=false
 
@@ -211,6 +223,8 @@ baremetal_run_install_dependencies() {
   else
     baremetal_idep_log "Skipping Vagrant/VirtualBox installation as requested."
   fi
+
+  baremetal_idep_install_vagrant_plugins || exit 1
 
   # 3. Operator SSH key (the Vagrantfile authorizes it inside every guest).
   if [ ! -f "$user_home/.ssh/id_rsa.pub" ] && [ ! -f "$user_home/.ssh/id_ed25519.pub" ]; then
