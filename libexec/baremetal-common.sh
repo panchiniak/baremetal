@@ -1361,6 +1361,7 @@ baremetal_main() {
       ;;
     chain-connect)
       baremetal_run_chain_connect "$@"
+      ;;
     install-dependencies)
       baremetal_run_install_dependencies "$@"
       ;;
