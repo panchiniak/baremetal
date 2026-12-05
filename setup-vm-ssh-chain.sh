@@ -174,6 +174,79 @@ HOP_SCRIPT
   echo
 done
 
+# ── Propagate first host's key to deeper hops ────────────────────────────────
+# The loop above sets up each consecutive pair: IP1→IP2, IP2→IP3, etc.
+# But the user typically wants IP1 to reach ALL hosts in the chain, not just
+# IP2.  Since deeper hosts (IP3, IP4, ...) have LAN/public IPs reachable from
+# IP1, we also push IP1's key to every host beyond IP2.
+#
+# We do this by SSHing into each intermediate hop (which can already reach the
+# next hop) and pushing IP1's key there.
+
+if [[ $TOTAL_HOPS -gt 1 ]]; then
+  # Fetch IP1's public key.
+  FIRST_SSH="$(ssh_cmd_for_hop 0)"
+  # shellcheck disable=SC2086
+  FIRST_PUBKEY="$(${FIRST_SSH} cat '~/.ssh/id_ed25519.pub')"
+
+  if [[ -z "$FIRST_PUBKEY" ]]; then
+    echo "[chain-connect] WARNING: Could not read ${IPS[0]}'s public key — skipping propagation."
+  else
+    for (( t=2; t < ${#IPS[@]}; t++ )); do
+      DEEP_IP="${IPS[$t]}"
+      # Use the hop just before the target to push the key (it can reach the target).
+      RELAY_INDEX=$(( t - 1 ))
+      RELAY_SSH="$(ssh_cmd_for_hop "$RELAY_INDEX")"
+
+      echo "[chain-connect] Propagating ${IPS[0]}'s key to ${DEEP_IP} (via ${IPS[$RELAY_INDEX]})..."
+
+      # shellcheck disable=SC2086,SC2029
+      ${RELAY_SSH} bash -s <<PROPAGATE_SCRIPT
+set -euo pipefail
+SSHOPTS="-n -o StrictHostKeyChecking=no -o ConnectTimeout=10"
+PUBKEY='${FIRST_PUBKEY}'
+TARGET_USER='${SSH_USER}'
+TARGET_IP='${DEEP_IP}'
+
+# Ensure authorized_keys exists.
+ssh \${SSHOPTS} "\${TARGET_USER}@\${TARGET_IP}" \
+  "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+
+# Check and append.
+ALREADY=\$(ssh \${SSHOPTS} "\${TARGET_USER}@\${TARGET_IP}" \
+  "grep -cxF '\${PUBKEY}' ~/.ssh/authorized_keys 2>/dev/null || true")
+if [ "\${ALREADY:-0}" -gt 0 ] 2>/dev/null; then
+  echo "  Key already authorised on \${TARGET_IP}."
+else
+  ssh \${SSHOPTS} "\${TARGET_USER}@\${TARGET_IP}" \
+    "echo '\${PUBKEY}' >> ~/.ssh/authorized_keys"
+  echo "  Key added to \${TARGET_IP}'s authorized_keys."
+fi
+PROPAGATE_SCRIPT
+
+      # Also add the deep host's key to IP1's known_hosts.
+      # shellcheck disable=SC2086,SC2029
+      ${FIRST_SSH} bash -s <<KNOWNHOSTS_SCRIPT
+set -euo pipefail
+ssh-keygen -R '${DEEP_IP}' -f "\$HOME/.ssh/known_hosts" 2>/dev/null || true
+ssh-keyscan -H '${DEEP_IP}' >> "\$HOME/.ssh/known_hosts" 2>/dev/null
+echo "  ${DEEP_IP} host key added to ${IPS[0]}'s known_hosts."
+KNOWNHOSTS_SCRIPT
+
+      # Verify IP1 can reach the deep target directly.
+      # shellcheck disable=SC2086,SC2029
+      VERIFY="$(${FIRST_SSH} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=10 ${SSH_USER}@${DEEP_IP} 'echo SSH_OK'" 2>&1)" || true
+      if echo "$VERIFY" | grep -q "SSH_OK"; then
+        echo "  ✔ ${IPS[0]} → ${DEEP_IP} works directly."
+      else
+        echo "  ⚠ ${IPS[0]} → ${DEEP_IP} direct SSH failed (network may not be routable)."
+        echo "    You can still reach it by hopping: ssh to ${IPS[$RELAY_INDEX]}, then ssh to ${DEEP_IP}."
+      fi
+      echo
+    done
+  fi
+fi
+
 # ── Optional: passwordless sudo on the last hop ──────────────────────────────
 LAST_INDEX=$(( ${#IPS[@]} - 1 ))
 LAST_IP="${IPS[$LAST_INDEX]}"
@@ -220,21 +293,23 @@ fi
 # ── Summary ──────────────────────────────────────────────────────────────────
 echo "[chain-connect] Done. Chain connectivity summary:"
 echo
+echo "  Consecutive hops:"
 for (( i=0; i < TOTAL_HOPS; i++ )); do
-  echo "  ✔ ${IPS[$i]} → ${IPS[$((i+1))]}"
+  echo "    ✔ ${IPS[$i]} → ${IPS[$((i+1))]}"
 done
+if [[ $TOTAL_HOPS -gt 1 ]]; then
+  echo
+  echo "  Direct from ${IPS[0]} (first host):"
+  for (( t=1; t < ${#IPS[@]}; t++ )); do
+    echo "    ✔ ${IPS[0]} → ${IPS[$t]}"
+  done
+fi
 if [[ "$ENABLE_SUDO" = true ]]; then
+  echo
   echo "  ✔ Passwordless sudo on ${LAST_IP}"
 fi
 echo
-echo "  From inside ${IPS[0]}:"
-if [[ $TOTAL_HOPS -eq 1 ]]; then
-  echo "    ssh ${SSH_USER}@${IPS[1]}"
-else
-  echo "    ssh ${SSH_USER}@${IPS[1]}     # first hop"
-  echo "  From inside ${IPS[1]}:"
-  echo "    ssh ${SSH_USER}@${IPS[2]}     # second hop"
-  if [[ $TOTAL_HOPS -gt 2 ]]; then
-    echo "  ... and so on through the chain."
-  fi
-fi
+echo "  From inside ${IPS[0]}, you can SSH directly to any host in the chain:"
+for (( t=1; t < ${#IPS[@]}; t++ )); do
+  echo "    ssh ${SSH_USER}@${IPS[$t]}"
+done

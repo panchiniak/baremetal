@@ -339,6 +339,9 @@ Each consecutive pair gets the same treatment as `baremetal connect`
 (key generation, key authorisation, known_hosts, verification), but the
 host reaches deeper hops automatically through SSH **ProxyJump** tunnels.
 
+Additionally, the **first host's key is propagated to every host** in the
+chain, so IP1 can SSH directly to any of them (not just to IP2).
+
 ### Quick start
 
 ```bash
@@ -358,8 +361,9 @@ baremetal chain-connect 10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4
 After running the command:
 
 ```bash
-# From inside 192.168.56.10 (origin):
+# From inside 192.168.56.10 (origin) — direct access to every host:
 ssh vagrant@192.168.129.156        # reaches macbook
+ssh vagrant@192.168.129.159        # reaches libretranslate directly
 
 # From inside 192.168.129.156 (macbook):
 ssh vagrant@192.168.129.159        # reaches libretranslate
@@ -367,14 +371,16 @@ ssh vagrant@192.168.129.159        # reaches libretranslate
 
 ### How it works
 
-For a chain of N hosts, the script processes N−1 consecutive pairs:
+For a chain of N hosts, the script processes N−1 consecutive pairs,
+then propagates IP1's key to all deeper hops:
 
-| Pair | What happens |
+| Phase | What happens |
 |---|---|
 | IP1 → IP2 | Host connects to IP1 directly, runs the same key-setup steps as `connect`. |
 | IP2 → IP3 | Host reaches IP2 via `ProxyJump=vagrant@IP1`, then sets up IP2→IP3. |
 | IP3 → IP4 | Host reaches IP3 via `ProxyJump=vagrant@IP1,vagrant@IP2`, then sets up IP3→IP4. |
 | … | Each deeper hop adds the previous hosts to the ProxyJump chain. |
+| Propagation | IP1's public key is pushed to IP3, IP4, … IPN via the intermediate hops, so IP1 can SSH to any host directly. |
 
 ### Options
 
