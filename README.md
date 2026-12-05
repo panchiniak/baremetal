@@ -81,6 +81,8 @@ ln -s "$(pwd)/baremetal" ~/.local/bin/baremetal
 | `baremetal sync <name>` | Import a running legacy `default` VM into the registry under `<name>`. |
 | `baremetal connect <origin-ip> <target-ip> [--sudo]` | Set up SSH key auth from one VM to another; `--sudo` enables passwordless sudo on the target. |
 | `baremetal chain-connect <IP1> <IP2> [<IP3> ...] [--sudo]` | Propagate SSH key auth along a chain of hosts (each hop can SSH to the next). |
+| `baremetal chain-connect --status` | Show saved chains and their last-verified connectivity status. |
+| `baremetal chain-connect --status-update` | Probe each hop live and update the saved status. |
 | `baremetal install-dependencies [--low-stamina\|--high-stamina] [--skip-vagrant]` | Install what `baremetal up` needs on a fresh host (ruby, Vagrant, VirtualBox, SSH key, `ansible/vagrant/.env`). |
 | `baremetal help` | Print usage reference. |
 
@@ -388,6 +390,34 @@ then propagates IP1's key to all deeper hops:
 |---|---|
 | `--sudo` | Enable passwordless `sudo` on the **last** host in the chain. |
 | `--user <name>` | SSH user for all hops (default: `vagrant`). |
+| `--status` | Show saved chains and their last-verified connectivity status (no probing). |
+| `--status-update` | Probe each hop live and update the saved status. |
+
+### Checking chain health
+
+Every `chain-connect` run saves the chain to
+`.baremetal-chains.yml`.  You can check the saved status or probe
+the chain live without remembering the IPs:
+
+```bash
+# Show saved status (instant, no SSH):
+baremetal chain-connect --status
+
+# Probe all saved chains live and update status:
+baremetal chain-connect --status-update
+```
+
+You can also register an **existing** chain (one you set up manually or
+that already works) without moving any SSH keys — just pass the IPs to
+`--status-update`:
+
+```bash
+# Probe and register a chain without touching SSH keys:
+baremetal chain-connect --status-update 192.168.56.10 192.168.129.156 192.168.129.159
+```
+
+This creates the chain entry in `.baremetal-chains.yml` so future
+`--status` and `--status-update` (without IPs) include it.
 
 ### Re-running the command
 
@@ -486,6 +516,7 @@ VM_CPUS=4
 | `ansible/vagrant/Vagrantfile` | VM definition — supports both legacy `default` and multi-machine mode. |
 | `ansible/vagrant/.env` | Runtime overrides (bridge, RAM, CPU, disk, …). |
 | `ansible/vagrant/.baremetal-machines.yml` | Machine registry (auto-managed by `baremetal`). |
+| `ansible/vagrant/.baremetal-chains.yml` | Chain registry — saved SSH chains (auto-managed by `chain-connect`). |
 | `ansible/group_vars/default.baremetal_vars` | Ansible variable defaults for guest provisioning. |
 | `ansible/baremetal_hosts` | Ansible inventory. |
 | `ansible/lib/` | Playbooks (host, guest, site provisioning, …). |

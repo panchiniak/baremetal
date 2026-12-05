@@ -7,6 +7,7 @@ baremetal_init_context() {
   BAREMETAL_ROOT="$(cd "$common_dir/.." && pwd)"
   VAGRANT_DIR="$BAREMETAL_ROOT/ansible/vagrant"
   MACHINES_YML="$VAGRANT_DIR/.baremetal-machines.yml"
+  CHAINS_YML="$VAGRANT_DIR/.baremetal-chains.yml"
   ENV_FILE="$VAGRANT_DIR/.env"
 
   BAREMETAL_CLR_YELLOW=""
@@ -1188,6 +1189,29 @@ baremetal_run_connect() {
 }
 
 baremetal_run_chain_connect() {
+  # Check for --status or --status-update before anything else.
+  local mode="connect"
+  local args=()
+  for arg in "$@"; do
+    case "$arg" in
+      --status)        mode="status" ;;
+      --status-update) mode="status-update" ;;
+      *)               args+=("$arg") ;;
+    esac
+  done
+
+  case "$mode" in
+    status)
+      baremetal_chain_status
+      return
+      ;;
+    status-update)
+      baremetal_chain_status_update "${args[@]+"${args[@]}"}"
+      return
+      ;;
+  esac
+
+  # Normal connect mode — delegate to setup-vm-ssh-chain.sh.
   local setup_script="$BAREMETAL_ROOT/setup-vm-ssh-chain.sh"
 
   if [ ! -x "$setup_script" ]; then
@@ -1200,17 +1224,345 @@ baremetal_run_chain_connect() {
     baremetal_log ""
     baremetal_log "  Propagates SSH key auth along a chain of hosts."
     baremetal_log "  Each hop gets key-based access to the next: IP1→IP2, IP2→IP3, ..."
+    baremetal_log "  IP1's key is also propagated to all deeper hops."
     baremetal_log ""
     baremetal_log "  --sudo           Enable passwordless sudo on the last host."
     baremetal_log "  --user <name>    SSH user for all hops (default: vagrant)."
+    baremetal_log "  --status         Show saved chains and their last-verified status."
+    baremetal_log "  --status-update  Probe each hop live and update status."
+    baremetal_log "                   Pass IPs to register a chain without key setup."
     baremetal_log ""
     baremetal_log "Examples:"
     baremetal_log "  baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159"
     baremetal_log "  baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159 --sudo"
+    baremetal_log "  baremetal chain-connect --status"
+    baremetal_log "  baremetal chain-connect --status-update"
+    baremetal_log "  baremetal chain-connect --status-update 192.168.56.10 192.168.129.156 192.168.129.159"
     exit 1
   fi
 
+  export BAREMETAL_CHAINS_YML="$CHAINS_YML"
   exec "$setup_script" "$@"
+}
+
+# ── chain-connect --status ────────────────────────────────────────────────────
+# Reads .baremetal-chains.yml and displays saved chain info.
+
+baremetal_chain_status() {
+  if [ ! -f "$CHAINS_YML" ]; then
+    echo ""
+    echo "  No chains registered."
+    echo ""
+    echo "  Create one with:  baremetal chain-connect <IP1> <IP2> [<IP3> ...]"
+    echo ""
+    return
+  fi
+
+  ruby -ryaml -e '
+    data = YAML.load_file(ARGV[0])
+    chains = data["chains"] || {}
+    if chains.empty?
+      puts ""
+      puts "  No chains registered."
+      puts ""
+      exit
+    end
+
+    chains.each do |name, cfg|
+      ips = cfg["ips"] || []
+      hostnames = cfg["hostnames"] || {}
+      user = cfg["user"] || "vagrant"
+      sudo_flag = cfg["sudo"] ? "yes" : "no"
+      created = cfg["created"] || "unknown"
+      last_verified = cfg["last_verified"] || "never"
+      hops = cfg["hops"] || {}
+
+      # Helper: format IP with hostname if available.
+      fmt = lambda { |ip| hostnames[ip] && !hostnames[ip].empty? ? "#{ip} (#{hostnames[ip]})" : ip }
+
+      path_str = ips.map { |ip| fmt.call(ip) }.join(" → ")
+
+      puts ""
+      puts "  Chain: #{name}"
+      puts "  Path:  #{path_str}"
+      puts "  User:  #{user}"
+      puts "  Sudo:  #{sudo_flag} (last host)"
+      puts "  Created:       #{created}"
+      puts "  Last verified: #{last_verified}"
+      puts ""
+
+      # Consecutive hops.
+      (0...ips.length - 1).each do |i|
+        hop_key = "#{ips[i]}->#{ips[i+1]}"
+        hop = hops[hop_key]
+        if hop
+          status = hop["status"] == "ok" ? "✔" : "✘"
+          verified = hop["last_verified"] || "never"
+          puts "    #{status} #{fmt.call(ips[i])} → #{fmt.call(ips[i+1])}  (#{hop["status"]}, verified #{verified})"
+        else
+          puts "    ? #{fmt.call(ips[i])} → #{fmt.call(ips[i+1])}  (not checked)"
+        end
+      end
+
+      # Direct hops from first host.
+      if ips.length > 2
+        puts ""
+        puts "  Direct from #{fmt.call(ips[0])}:"
+        (2...ips.length).each do |t|
+          hop_key = "#{ips[0]}->#{ips[t]}"
+          hop = hops[hop_key]
+          if hop
+            status = hop["status"] == "ok" ? "✔" : "✘"
+            verified = hop["last_verified"] || "never"
+            puts "    #{status} #{fmt.call(ips[0])} → #{fmt.call(ips[t])}  (#{hop["status"]}, verified #{verified})"
+          else
+            puts "    ? #{fmt.call(ips[0])} → #{fmt.call(ips[t])}  (not checked)"
+          end
+        end
+      end
+
+      puts ""
+    end
+  ' "$CHAINS_YML"
+}
+
+# ── chain-connect --status-update ─────────────────────────────────────────────
+# Probes each hop in every saved chain and updates the YAML with results.
+
+baremetal_chain_status_update() {
+  local given_ips=("$@")
+
+  # If IPs are provided, probe that specific chain and save/update it.
+  # If no IPs, probe all saved chains.
+  if [[ ${#given_ips[@]} -ge 2 ]]; then
+    baremetal_chain_probe_and_save "${given_ips[@]}"
+    return
+  fi
+
+  if [ ! -f "$CHAINS_YML" ]; then
+    echo ""
+    echo "  No chains registered."
+    echo ""
+    echo "  Create one with:  baremetal chain-connect <IP1> <IP2> [<IP3> ...]"
+    echo "  Or register an existing chain:  baremetal chain-connect --status-update <IP1> <IP2> [<IP3> ...]"
+    echo ""
+    return
+  fi
+
+  # Read all chains and probe each one.
+  local chain_names
+  chain_names="$(ruby -ryaml -e '
+    data = YAML.load_file(ARGV[0])
+    (data["chains"] || {}).each_key { |k| puts k }
+  ' "$CHAINS_YML")"
+
+  if [ -z "$chain_names" ]; then
+    echo ""
+    echo "  No chains registered."
+    echo ""
+    return
+  fi
+
+  while IFS= read -r chain_name; do
+    [ -z "$chain_name" ] && continue
+
+    local chain_info
+    chain_info="$(ruby -ryaml -e '
+      data = YAML.load_file(ARGV[0])
+      cfg = data["chains"][ARGV[1]]
+      exit 1 unless cfg
+      puts cfg["ips"].join(" ")
+    ' "$CHAINS_YML" "$chain_name")"
+
+    # shellcheck disable=SC2206
+    local chain_ips=($chain_info)
+    baremetal_chain_probe_and_save "${chain_ips[@]}"
+  done <<< "$chain_names"
+}
+
+# ── Probe a single chain and save/update it in the registry ───────────────────
+# Usage: baremetal_chain_probe_and_save <IP1> <IP2> [<IP3> ...]
+# Probes each hop (consecutive + direct from first host), writes results
+# to .baremetal-chains.yml.  Creates the entry if it doesn't exist yet.
+
+baremetal_chain_probe_and_save() {
+  local ips=("$@")
+  local total_hops=$(( ${#ips[@]} - 1 ))
+  local chain_name="${ips[0]}-${ips[$(( ${#ips[@]} - 1 ))]}"
+  local ssh_opts="-n -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes"
+
+  # Read user from existing entry, or default to vagrant.
+  local user="vagrant"
+  local sudo_flag="false"
+  if [ -f "$CHAINS_YML" ]; then
+    local existing
+    existing="$(ruby -ryaml -e '
+      data = YAML.load_file(ARGV[0])
+      cfg = (data["chains"] || {})[ARGV[1]]
+      if cfg
+        puts cfg["user"] || "vagrant"
+        puts cfg["sudo"] ? "true" : "false"
+      else
+        puts "vagrant"
+        puts "false"
+      end
+    ' "$CHAINS_YML" "$chain_name" 2>/dev/null)" || true
+    user="$(echo "$existing" | sed -n '1p')"
+    sudo_flag="$(echo "$existing" | sed -n '2p')"
+    user="${user:-vagrant}"
+    sudo_flag="${sudo_flag:-false}"
+  fi
+
+  echo ""
+  echo "  Probing chain: ${chain_name}  (${ips[*]})"
+  echo ""
+
+  local now
+  now="$(date -Iseconds 2>/dev/null || date '+%Y-%m-%dT%H:%M:%S%z')"
+
+  # ── Resolve hostnames for each IP ─────────────────────────────────────────
+  # We collect "ip hostname" pairs to store in the YAML.
+  # For the first hop we SSH directly; for deeper hops we go through the
+  # first host (which has keys authorized on all chain members).
+  declare -A hostnames
+  echo "  Resolving hostnames..."
+  local first_ssh_cmd="ssh ${ssh_opts} ${user}@${ips[0]}"
+  for (( h=0; h < ${#ips[@]}; h++ )); do
+    local hip="${ips[$h]}"
+    local hname
+    if [[ $h -eq 0 ]]; then
+      # First host: reach directly from this machine.
+      # shellcheck disable=SC2086
+      hname="$(ssh ${ssh_opts} ${user}@${hip} hostname 2>/dev/null)" || hname=""
+    else
+      # Deeper hosts: ask the first host to resolve (it can reach everyone).
+      # shellcheck disable=SC2086
+      hname="$(${first_ssh_cmd} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=5 ${user}@${hip} hostname" 2>/dev/null)" || hname=""
+    fi
+    hname="${hname:-unknown}"
+    hostnames["$hip"]="$hname"
+    printf '    %s → %s\n' "$hip" "$hname"
+  done
+  echo ""
+
+  # Collect hop results: "hop_key status" per line.
+  local hop_results=""
+
+  # Probe consecutive hops.
+  for (( i=0; i < total_hops; i++ )); do
+    local origin_ip="${ips[$i]}"
+    local target_ip="${ips[$((i+1))]}"
+    local hop_key="${origin_ip}->${target_ip}"
+
+    local origin_ssh
+    if [[ $i -eq 0 ]]; then
+      origin_ssh="ssh ${ssh_opts} ${user}@${origin_ip}"
+    else
+      local jumps=""
+      for (( j=0; j < i; j++ )); do
+        if [[ -n "$jumps" ]]; then
+          jumps="${jumps},${user}@${ips[$j]}"
+        else
+          jumps="${user}@${ips[$j]}"
+        fi
+      done
+      origin_ssh="ssh ${ssh_opts} -o ProxyJump=${jumps} ${user}@${origin_ip}"
+    fi
+
+    local result status
+    # shellcheck disable=SC2086
+    result="$(${origin_ssh} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=5 -o BatchMode=yes ${user}@${target_ip} 'echo SSH_OK'" 2>&1)" || true
+
+    if echo "$result" | grep -q "SSH_OK"; then
+      status="ok"
+      printf '    ✔ %s (%s) → %s (%s)\n' "$origin_ip" "${hostnames[$origin_ip]}" "$target_ip" "${hostnames[$target_ip]}"
+    else
+      status="fail"
+      printf '    ✘ %s (%s) → %s (%s)  [%s]\n' "$origin_ip" "${hostnames[$origin_ip]}" "$target_ip" "${hostnames[$target_ip]}" "$result"
+    fi
+
+    hop_results="${hop_results}${hop_key} ${status} ${now}\n"
+  done
+
+  # Probe direct hops from first host (for chains > 2).
+  if [[ $total_hops -gt 1 ]]; then
+    echo ""
+    echo "  Direct from ${ips[0]} (${hostnames[${ips[0]}]}):"
+
+    local first_ssh="ssh ${ssh_opts} ${user}@${ips[0]}"
+    for (( t=2; t < ${#ips[@]}; t++ )); do
+      local deep_ip="${ips[$t]}"
+      local hop_key="${ips[0]}->${deep_ip}"
+
+      local result status
+      # shellcheck disable=SC2086
+      result="$(${first_ssh} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=5 -o BatchMode=yes ${user}@${deep_ip} 'echo SSH_OK'" 2>&1)" || true
+
+      if echo "$result" | grep -q "SSH_OK"; then
+        status="ok"
+        printf '    ✔ %s (%s) → %s (%s)\n' "${ips[0]}" "${hostnames[${ips[0]}]}" "$deep_ip" "${hostnames[$deep_ip]}"
+      else
+        status="fail"
+        printf '    ✘ %s (%s) → %s (%s)  [%s]\n' "${ips[0]}" "${hostnames[${ips[0]}]}" "$deep_ip" "${hostnames[$deep_ip]}" "$result"
+      fi
+
+      hop_results="${hop_results}${hop_key} ${status} ${now}\n"
+    done
+  fi
+
+  # Write everything to YAML in one ruby call.
+  local ips_ruby=""
+  for ip in "${ips[@]}"; do
+    ips_ruby="${ips_ruby}\"${ip}\","
+  done
+
+  # Build hostnames data for ruby.
+  local hostnames_ruby=""
+  for ip in "${ips[@]}"; do
+    hostnames_ruby="${hostnames_ruby}\"${ip}\" => \"${hostnames[$ip]}\","
+  done
+
+  # Build hop data for ruby.
+  local hops_ruby=""
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    local hk hs ht
+    hk="$(echo "$line" | awk '{print $1}')"
+    hs="$(echo "$line" | awk '{print $2}')"
+    ht="$(echo "$line" | awk '{print $3}')"
+    hops_ruby="${hops_ruby}\"${hk}\" => {\"status\" => \"${hs}\", \"last_verified\" => \"${ht}\"},"
+  done <<< "$(echo -e "$hop_results")"
+
+  ruby -ryaml -e '
+    path = ARGV[0]
+    chain_name = ARGV[1]
+    now = ARGV[2]
+    user = ARGV[3]
+    sudo_flag = ARGV[4] == "true"
+    ips = ['"${ips_ruby}"']
+    hops = {'"${hops_ruby}"'}
+    hostnames = {'"${hostnames_ruby}"'}
+
+    data = File.exist?(path) ? (YAML.load_file(path) || {}) : {}
+    data["chains"] ||= {}
+
+    existing = data["chains"][chain_name] || {}
+    data["chains"][chain_name] = {
+      "ips" => ips,
+      "hostnames" => hostnames,
+      "user" => user,
+      "sudo" => sudo_flag,
+      "created" => existing["created"] || now,
+      "last_verified" => now,
+      "hops" => hops,
+    }
+
+    File.write(path, YAML.dump(data))
+  ' "$CHAINS_YML" "$chain_name" "$now" "$user" "$sudo_flag"
+
+  echo ""
+  echo "  Status updated in $(basename "$CHAINS_YML")."
+  echo ""
 }
 
 baremetal_run_help() {
@@ -1243,6 +1595,10 @@ Commands:
                     Propagate SSH key auth along a chain of hosts.
                     Each hop gets key-based access to the next one.
                     --sudo enables passwordless sudo on the last host.
+  chain-connect --status
+                    Show all saved chains and their last-verified status.
+  chain-connect --status-update
+                    Probe each hop live and update the saved status.
   install-dependencies [--low-stamina|--high-stamina] [--skip-vagrant]
                     Install what 'baremetal up' needs on a fresh host
                     (ruby, Vagrant, VirtualBox, SSH key, ansible/vagrant/.env).
@@ -1271,6 +1627,10 @@ Examples:
                                  Same, plus passwordless sudo on target.
   baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159
                                  SSH chain: origin → macbook → libretranslate.
+  baremetal chain-connect --status
+                                 Show saved chains and connectivity status.
+  baremetal chain-connect --status-update
+                                 Probe each hop live and update the status.
 
 Fixed IP (VM-to-VM networking):
   When --fixed-ip is used, the machine gets a static IP on a VirtualBox
@@ -1321,6 +1681,7 @@ Stamina (per-machine resource allocation):
 
 Files:
   Machine registry:  ansible/vagrant/.baremetal-machines.yml
+  Chain registry:    ansible/vagrant/.baremetal-chains.yml
   Vagrant directory: ansible/vagrant/
 EOF
 }

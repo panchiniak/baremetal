@@ -290,6 +290,68 @@ SUDO_SCRIPT
   echo
 fi
 
+# ── Save chain to registry ────────────────────────────────────────────────────
+# Store the chain in .baremetal-chains.yml so --status / --status-update can
+# read it later without needing the IPs typed again.
+
+CHAINS_YML="${BAREMETAL_CHAINS_YML:-}"
+if [[ -z "$CHAINS_YML" ]]; then
+  # Derive from script location: same directory as .baremetal-machines.yml
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  CHAINS_YML="$SCRIPT_DIR/ansible/vagrant/.baremetal-chains.yml"
+fi
+
+CHAIN_NAME="${IPS[0]}-${IPS[$(( ${#IPS[@]} - 1 ))]}"
+NOW="$(date -Iseconds 2>/dev/null || date '+%Y-%m-%dT%H:%M:%S%z')"
+
+# Build the hops data: consecutive pairs + direct from first host.
+HOPS_RUBY=""
+# Consecutive hops.
+for (( i=0; i < TOTAL_HOPS; i++ )); do
+  HOP_KEY="${IPS[$i]}->${IPS[$((i+1))]}"
+  HOPS_RUBY="${HOPS_RUBY}\"${HOP_KEY}\" => {\"status\" => \"ok\", \"last_verified\" => \"${NOW}\"},"
+done
+# Direct hops from first host (for chains > 2).
+if [[ $TOTAL_HOPS -gt 1 ]]; then
+  for (( t=2; t < ${#IPS[@]}; t++ )); do
+    HOP_KEY="${IPS[0]}->${IPS[$t]}"
+    HOPS_RUBY="${HOPS_RUBY}\"${HOP_KEY}\" => {\"status\" => \"ok\", \"last_verified\" => \"${NOW}\"},"
+  done
+fi
+
+# Build the IPs array for Ruby.
+IPS_RUBY=""
+for ip in "${IPS[@]}"; do
+  IPS_RUBY="${IPS_RUBY}\"${ip}\","
+done
+
+ruby -ryaml -e '
+  path = ARGV[0]
+  chain_name = ARGV[1]
+  now = ARGV[2]
+  user = ARGV[3]
+  enable_sudo = ARGV[4] == "true"
+  ips = ['"${IPS_RUBY}"']
+  hops = {'"${HOPS_RUBY}"'}
+
+  data = File.exist?(path) ? (YAML.load_file(path) || {}) : {}
+  data["chains"] ||= {}
+
+  data["chains"][chain_name] = {
+    "ips" => ips,
+    "user" => user,
+    "sudo" => enable_sudo,
+    "created" => data.dig("chains", chain_name, "created") || now,
+    "last_verified" => now,
+    "hops" => hops,
+  }
+
+  File.write(path, YAML.dump(data))
+' "$CHAINS_YML" "$CHAIN_NAME" "$NOW" "$SSH_USER" "$ENABLE_SUDO"
+
+echo "[chain-connect] Chain saved to $(basename "$CHAINS_YML") as '${CHAIN_NAME}'."
+echo
+
 # ── Summary ──────────────────────────────────────────────────────────────────
 echo "[chain-connect] Done. Chain connectivity summary:"
 echo
