@@ -39,6 +39,21 @@ invocation.
 
 ---
 
+### Fresh machine (no `install.sh` needed)
+
+On a newly cloned checkout, run:
+
+```bash
+./baremetal install-dependencies
+./baremetal up libretranslate --fixed-ip-public
+```
+
+It installs only what is missing (ruby, Vagrant from the HashiCorp apt repo, the `vagrant-disksize` plugin,
+VirtualBox, helper tools), creates an SSH key if you have none, and writes
+`ansible/vagrant/.env` without overwriting existing values.  Run it as your
+regular user; it uses `sudo` for apt.  Debian/Ubuntu hosts only.  The legacy
+`install.sh` still works as before.
+
 ## The `baremetal` command
 
 `baremetal` is a CLI wrapper around Vagrant that manages **multiple sibling
@@ -66,6 +81,7 @@ ln -s "$(pwd)/baremetal" ~/.local/bin/baremetal
 | `baremetal sync <name>` | Import a running legacy `default` VM into the registry under `<name>`. |
 | `baremetal connect <origin-ip> <target-ip> [--sudo]` | Set up SSH key auth from one VM to another; `--sudo` enables passwordless sudo on the target. |
 | `baremetal chain-connect <IP1> <IP2> [<IP3> ...] [--sudo]` | Propagate SSH key auth along a chain of hosts (each hop can SSH to the next). |
+| `baremetal install-dependencies [--low-stamina\|--high-stamina] [--skip-vagrant]` | Install what `baremetal up` needs on a fresh host (ruby, Vagrant, VirtualBox, SSH key, `ansible/vagrant/.env`). |
 | `baremetal help` | Print usage reference. |
 
 ### Examples

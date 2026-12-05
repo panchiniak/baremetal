@@ -1243,8 +1243,13 @@ Commands:
                     Propagate SSH key auth along a chain of hosts.
                     Each hop gets key-based access to the next one.
                     --sudo enables passwordless sudo on the last host.
+  install-dependencies [--low-stamina|--high-stamina] [--skip-vagrant]
+                    Install what 'baremetal up' needs on a fresh host
+                    (ruby, Vagrant, VirtualBox, SSH key, ansible/vagrant/.env).
+                    Idempotent; the legacy install.sh keeps working too.
 
 Examples:
+  baremetal install-dependencies Prepare a fresh machine, then 'baremetal up'.
   baremetal up dev1              Create and start a VM named 'dev1'.
   baremetal up dev1 --fixed-ip   Same, but with a static private IP.
   baremetal up dev1 --fixed-ip-public
@@ -1356,6 +1361,8 @@ baremetal_main() {
       ;;
     chain-connect)
       baremetal_run_chain_connect "$@"
+    install-dependencies)
+      baremetal_run_install_dependencies "$@"
       ;;
     help|-h|--help)
       baremetal_run_help

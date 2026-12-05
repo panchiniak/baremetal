@@ -12,4 +12,6 @@ SCRIPT_DIR="$(cd "$(dirname "$SOURCE")" && pwd)"
 
 # shellcheck source=libexec/baremetal-common.sh
 source "$SCRIPT_DIR/libexec/baremetal-common.sh"
+# shellcheck source=libexec/baremetal-install-dependencies.sh
+source "$SCRIPT_DIR/libexec/baremetal-install-dependencies.sh"
 baremetal_main "$@"
