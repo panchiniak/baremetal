@@ -1187,6 +1187,32 @@ baremetal_run_connect() {
   exec "$setup_script" "$@"
 }
 
+baremetal_run_chain_connect() {
+  local setup_script="$BAREMETAL_ROOT/setup-vm-ssh-chain.sh"
+
+  if [ ! -x "$setup_script" ]; then
+    baremetal_log "setup-vm-ssh-chain.sh not found or not executable at: $setup_script"
+    exit 1
+  fi
+
+  if [ "$#" -lt 2 ]; then
+    baremetal_log "Usage: baremetal chain-connect <IP1> <IP2> [<IP3> ...] [--sudo] [--user <name>]"
+    baremetal_log ""
+    baremetal_log "  Propagates SSH key auth along a chain of hosts."
+    baremetal_log "  Each hop gets key-based access to the next: IP1→IP2, IP2→IP3, ..."
+    baremetal_log ""
+    baremetal_log "  --sudo           Enable passwordless sudo on the last host."
+    baremetal_log "  --user <name>    SSH user for all hops (default: vagrant)."
+    baremetal_log ""
+    baremetal_log "Examples:"
+    baremetal_log "  baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159"
+    baremetal_log "  baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159 --sudo"
+    exit 1
+  fi
+
+  exec "$setup_script" "$@"
+}
+
 baremetal_run_help() {
   cat <<'EOF'
 baremetal — Manage multiple Vagrant VMs for with the Baremetal hypervisor.
@@ -1213,6 +1239,10 @@ Commands:
   connect  <origin-ip> <target-ip> [--sudo]
                     Set up SSH key auth from origin VM to target VM.
                     --sudo also enables passwordless sudo on the target.
+  chain-connect <IP1> <IP2> [<IP3> ...] [--sudo] [--user <name>]
+                    Propagate SSH key auth along a chain of hosts.
+                    Each hop gets key-based access to the next one.
+                    --sudo enables passwordless sudo on the last host.
 
 Examples:
   baremetal up dev1              Create and start a VM named 'dev1'.
@@ -1234,6 +1264,8 @@ Examples:
                                  Set up SSH from origin to target VM.
   baremetal connect 192.168.56.10 192.168.56.11 --sudo
                                  Same, plus passwordless sudo on target.
+  baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159
+                                 SSH chain: origin → macbook → libretranslate.
 
 Fixed IP (VM-to-VM networking):
   When --fixed-ip is used, the machine gets a static IP on a VirtualBox
@@ -1321,6 +1353,9 @@ baremetal_main() {
       ;;
     connect)
       baremetal_run_connect "$@"
+      ;;
+    chain-connect)
+      baremetal_run_chain_connect "$@"
       ;;
     help|-h|--help)
       baremetal_run_help

@@ -65,6 +65,7 @@ ln -s "$(pwd)/baremetal" ~/.local/bin/baremetal
 | `baremetal info <name>` | Show detailed host → guest port mappings and fixed IP for one machine. |
 | `baremetal sync <name>` | Import a running legacy `default` VM into the registry under `<name>`. |
 | `baremetal connect <origin-ip> <target-ip> [--sudo]` | Set up SSH key auth from one VM to another; `--sudo` enables passwordless sudo on the target. |
+| `baremetal chain-connect <IP1> <IP2> [<IP3> ...] [--sudo]` | Propagate SSH key auth along a chain of hosts (each hop can SSH to the next). |
 | `baremetal help` | Print usage reference. |
 
 ### Examples
@@ -308,6 +309,71 @@ done (key exists, key already authorised, sudoers already configured).
 
 ---
 
+## Multi-hop SSH chains — `chain-connect`
+
+When the target machine is not directly reachable from the first host but
+sits behind one or more intermediate hops, `baremetal chain-connect`
+propagates SSH key auth along the entire chain:
+
+```
+IP1 → IP2 → IP3 → ... → IPN
+```
+
+Each consecutive pair gets the same treatment as `baremetal connect`
+(key generation, key authorisation, known_hosts, verification), but the
+host reaches deeper hops automatically through SSH **ProxyJump** tunnels.
+
+### Quick start
+
+```bash
+# Three-hop chain: origin VM → macbook → libretranslate VM
+baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159
+
+# Same, with passwordless sudo on the last host:
+baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159 --sudo
+
+# Two-hop chain (equivalent to 'baremetal connect'):
+baremetal chain-connect 192.168.56.10 192.168.56.11
+
+# Longer chains work too:
+baremetal chain-connect 10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4
+```
+
+After running the command:
+
+```bash
+# From inside 192.168.56.10 (origin):
+ssh vagrant@192.168.129.156        # reaches macbook
+
+# From inside 192.168.129.156 (macbook):
+ssh vagrant@192.168.129.159        # reaches libretranslate
+```
+
+### How it works
+
+For a chain of N hosts, the script processes N−1 consecutive pairs:
+
+| Pair | What happens |
+|---|---|
+| IP1 → IP2 | Host connects to IP1 directly, runs the same key-setup steps as `connect`. |
+| IP2 → IP3 | Host reaches IP2 via `ProxyJump=vagrant@IP1`, then sets up IP2→IP3. |
+| IP3 → IP4 | Host reaches IP3 via `ProxyJump=vagrant@IP1,vagrant@IP2`, then sets up IP3→IP4. |
+| … | Each deeper hop adds the previous hosts to the ProxyJump chain. |
+
+### Options
+
+| Flag | Effect |
+|---|---|
+| `--sudo` | Enable passwordless `sudo` on the **last** host in the chain. |
+| `--user <name>` | SSH user for all hops (default: `vagrant`). |
+
+### Re-running the command
+
+The command is idempotent.  Running it again skips steps that are already
+completed at each hop.
+
+---
+
 ## Custom variables
 
 After installation, copy the default vars file and edit it to suit your
@@ -392,6 +458,7 @@ VM_CPUS=4
 | `baremetal` | CLI entry point for multi-VM management. |
 | `libexec/baremetal-common.sh` | Shared library (context init, YAML helpers, port allocator, commands). |
 | `setup-vm-ssh.sh` | Configures VM-to-VM SSH key auth and optional passwordless sudo. |
+| `setup-vm-ssh-chain.sh` | Multi-hop SSH key propagation across a chain of hosts. |
 | `install.sh` | Host bootstrap: Vagrant, VirtualBox, `.env` generation. |
 | `config` | Default values read by `install.sh` (`VM_BOX`, …). |
 | `ansible/vagrant/Vagrantfile` | VM definition — supports both legacy `default` and multi-machine mode. |
