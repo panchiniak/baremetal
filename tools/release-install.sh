@@ -54,7 +54,7 @@ else
   gpg --no-default-keyring --keyring "$TMP_KEYRING" --import "$KEY_FILE" >/dev/null 2>&1
   gpg --no-default-keyring --keyring "$TMP_KEYRING" --status-fd 1 \
       --verify "$WORK/$TARBALL.asc" "$WORK/$TARBALL" 2>/dev/null \
-      | grep -q "VALIDSIG .* $EXPECTED_KEY$" \
+      | grep -q "GOODSIG $EXPECTED_KEY " \
       || { echo "SIGNATURE FAILED for $TARBALL"; exit 1; }
   echo "VERIFIED: $TARBALL (sha256 ok, GPG signature by $EXPECTED_KEY)"
 fi
