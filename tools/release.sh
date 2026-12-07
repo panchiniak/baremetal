@@ -55,7 +55,10 @@ mkdir -p "$out_dir"
 tarball="$out_dir/${PRODUCT}-${VERSION}.tar.gz"
 git archive --format=tar.gz --prefix="${PRODUCT}-${VERSION}/" "v$VERSION" -o "$tarball"
 ( cd "$out_dir" && sha256sum "${PRODUCT}-${VERSION}.tar.gz" > SHA256SUMS )
-gpg --batch --yes --detach-sign --local-user "$SIGNING_KEY" -o "${tarball}.asc" "$tarball"
+# No --batch here: batch mode disables pinentry entirely, which breaks
+# interactive signing on machines where the agent has no cached passphrase
+# (e.g. an SSH session into the VM: pinentry-curses needs the prompt).
+gpg --yes --detach-sign --local-user "$SIGNING_KEY" -o "${tarball}.asc" "$tarball"
 
 cat <<EOF
 
