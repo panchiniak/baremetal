@@ -14,6 +14,9 @@ BASE="$(basename "$TARBALL")"
 DIR="$(cd "$(dirname "$TARBALL")" && pwd)"
 SHA_FILE="${2:-$DIR/SHA256SUMS}"
 SIG_FILE="${3:-$TARBALL.asc}"
+# Resolve relative companion paths against the original cwd before cd-ing.
+case "$SHA_FILE" in /*) ;; *) SHA_FILE="$(pwd)/$SHA_FILE" ;; esac
+case "$SIG_FILE" in /*) ;; *) SIG_FILE="$(pwd)/$SIG_FILE" ;; esac
 [ -f "$SHA_FILE" ] || { echo "FAILED: checksums file not found: $SHA_FILE"; exit 1; }
 [ -f "$SIG_FILE" ] || { echo "FAILED: signature not found: $SIG_FILE"; exit 1; }
 
