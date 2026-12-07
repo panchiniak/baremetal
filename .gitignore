@@ -11,3 +11,4 @@ code
 *.box
 .idea
 ansible/vagrant/.env
+ansible/vagrant/.baremetal-chains.yml

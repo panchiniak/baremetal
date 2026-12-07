@@ -1,0 +1,7 @@
+# The VERSION file records the exact commit a checkout or release archive
+# was built from. git archive expands the $Format:%H$ placeholder into the
+# commit SHA at archive time.
+VERSION export-subst
+
+# Normalize all text files to LF line endings on checkout and commit.
+* text=auto eol=lf
