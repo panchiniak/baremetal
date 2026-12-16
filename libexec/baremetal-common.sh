@@ -10,6 +10,9 @@ baremetal_init_context() {
   CHAINS_YML="$VAGRANT_DIR/.baremetal-chains.yml"
   ENV_FILE="$VAGRANT_DIR/.env"
 
+  # shellcheck source=libexec/baremetal-chain-format.sh
+  source "$common_dir/baremetal-chain-format.sh"
+
   BAREMETAL_CLR_YELLOW=""
   BAREMETAL_CLR_GREEN=""
   BAREMETAL_CLR_WHITE=""
@@ -1189,20 +1192,75 @@ baremetal_run_connect() {
 }
 
 baremetal_run_chain_connect() {
-  # Check for --status or --status-update before anything else.
+  # Extract status/format options before anything else. Formatting options
+  # only make sense with --status; using them in connect mode is an error.
   local mode="connect"
+  local format="text"
+  local format_explicit=0
   local args=()
-  for arg in "$@"; do
-    case "$arg" in
-      --status)        mode="status" ;;
-      --status-update) mode="status-update" ;;
-      *)               args+=("$arg") ;;
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --status)
+        mode="status"
+        shift
+        ;;
+      --status-update)
+        mode="status-update"
+        shift
+        ;;
+      --format)
+        if [ "$#" -lt 2 ]; then
+          baremetal_log "--format requires a value: text, diagram, json or html."
+          exit 1
+        fi
+        format="$2"
+        format_explicit=1
+        shift 2
+        ;;
+      --format=*)
+        format="${1#--format=}"
+        format_explicit=1
+        shift
+        ;;
+      --json)
+        format="json"
+        format_explicit=1
+        shift
+        ;;
+      --diagram)
+        format="diagram"
+        format_explicit=1
+        shift
+        ;;
+      --html)
+        format="html"
+        format_explicit=1
+        shift
+        ;;
+      *)
+        args+=("$1")
+        shift
+        ;;
     esac
   done
 
+  case "$format" in
+    text|diagram|json|html) ;;
+    *)
+      baremetal_log "Unknown format: $format (expected text, diagram, json or html)"
+      exit 1
+      ;;
+  esac
+
+  if [ "$format_explicit" -eq 1 ] && [ "$mode" != "status" ]; then
+    baremetal_log "--format / --diagram / --json / --html are only valid together with --status."
+    exit 1
+  fi
+
   case "$mode" in
     status)
-      baremetal_chain_status
+      baremetal_chain_status "$format"
       return
       ;;
     status-update)
@@ -1219,7 +1277,7 @@ baremetal_run_chain_connect() {
     exit 1
   fi
 
-  if [ "$#" -lt 2 ]; then
+  if [ "${#args[@]}" -lt 2 ]; then
     baremetal_log "Usage: baremetal chain-connect <IP1> <IP2> [<IP3> ...] [--sudo] [--user <name>]"
     baremetal_log ""
     baremetal_log "  Propagates SSH key auth along a chain of hosts."
@@ -1231,99 +1289,44 @@ baremetal_run_chain_connect() {
     baremetal_log "  --status         Show saved chains and their last-verified status."
     baremetal_log "  --status-update  Probe each hop live and update status."
     baremetal_log "                   Pass IPs to register a chain without key setup."
+    baremetal_log "  --format FMT     Status format: text (default), diagram, json or html."
+    baremetal_log "                   --diagram / --json / --html are shortcuts for --format."
     baremetal_log ""
     baremetal_log "Examples:"
     baremetal_log "  baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159"
     baremetal_log "  baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159 --sudo"
     baremetal_log "  baremetal chain-connect --status"
+    baremetal_log "  baremetal chain-connect --status --format diagram"
+    baremetal_log "  baremetal chain-connect --status --format json > topology.json"
+    baremetal_log "  baremetal chain-connect --status --format html > topology.html"
     baremetal_log "  baremetal chain-connect --status-update"
     baremetal_log "  baremetal chain-connect --status-update 192.168.56.10 192.168.129.156 192.168.129.159"
     exit 1
   fi
 
   export BAREMETAL_CHAINS_YML="$CHAINS_YML"
-  exec "$setup_script" "$@"
+  exec "$setup_script" "${args[@]}"
 }
 
 # ── chain-connect --status ────────────────────────────────────────────────────
-# Reads .baremetal-chains.yml and displays saved chain info.
+# Reads .baremetal-chains.yml and renders saved chains in the chosen format:
+# text (default, unchanged), diagram (topology made of text), json
+# (engine-neutral graph data) or html (self-contained browser viewer).
 
 baremetal_chain_status() {
-  if [ ! -f "$CHAINS_YML" ]; then
-    echo ""
-    echo "  No chains registered."
-    echo ""
-    echo "  Create one with:  baremetal chain-connect <IP1> <IP2> [<IP3> ...]"
-    echo ""
-    return
-  fi
+  local format="${1:-text}"
 
-  ruby -ryaml -e '
-    data = YAML.load_file(ARGV[0])
-    chains = data["chains"] || {}
-    if chains.empty?
-      puts ""
-      puts "  No chains registered."
-      puts ""
-      exit
-    end
+  case "$format" in
+    text|diagram|json|html) ;;
+    *)
+      baremetal_log "Unknown status format: $format"
+      return 1
+      ;;
+  esac
 
-    chains.each do |name, cfg|
-      ips = cfg["ips"] || []
-      hostnames = cfg["hostnames"] || {}
-      user = cfg["user"] || "vagrant"
-      sudo_flag = cfg["sudo"] ? "yes" : "no"
-      created = cfg["created"] || "unknown"
-      last_verified = cfg["last_verified"] || "never"
-      hops = cfg["hops"] || {}
-
-      # Helper: format IP with hostname if available.
-      fmt = lambda { |ip| hostnames[ip] && !hostnames[ip].empty? ? "#{ip} (#{hostnames[ip]})" : ip }
-
-      path_str = ips.map { |ip| fmt.call(ip) }.join(" → ")
-
-      puts ""
-      puts "  Chain: #{name}"
-      puts "  Path:  #{path_str}"
-      puts "  User:  #{user}"
-      puts "  Sudo:  #{sudo_flag} (last host)"
-      puts "  Created:       #{created}"
-      puts "  Last verified: #{last_verified}"
-      puts ""
-
-      # Consecutive hops.
-      (0...ips.length - 1).each do |i|
-        hop_key = "#{ips[i]}->#{ips[i+1]}"
-        hop = hops[hop_key]
-        if hop
-          status = hop["status"] == "ok" ? "✔" : "✘"
-          verified = hop["last_verified"] || "never"
-          puts "    #{status} #{fmt.call(ips[i])} → #{fmt.call(ips[i+1])}  (#{hop["status"]}, verified #{verified})"
-        else
-          puts "    ? #{fmt.call(ips[i])} → #{fmt.call(ips[i+1])}  (not checked)"
-        end
-      end
-
-      # Direct hops from first host.
-      if ips.length > 2
-        puts ""
-        puts "  Direct from #{fmt.call(ips[0])}:"
-        (2...ips.length).each do |t|
-          hop_key = "#{ips[0]}->#{ips[t]}"
-          hop = hops[hop_key]
-          if hop
-            status = hop["status"] == "ok" ? "✔" : "✘"
-            verified = hop["last_verified"] || "never"
-            puts "    #{status} #{fmt.call(ips[0])} → #{fmt.call(ips[t])}  (#{hop["status"]}, verified #{verified})"
-          else
-            puts "    ? #{fmt.call(ips[0])} → #{fmt.call(ips[t])}  (not checked)"
-          end
-        end
-      end
-
-      puts ""
-    end
-  ' "$CHAINS_YML"
+  # Handles the missing/empty registry (per-format "no chains" view) and
+  # picks the ASCII glyph set for the diagram on non-UTF-8 terminals.
+  baremetal_chain_format "$format" "$CHAINS_YML"
 }
 
 # ── chain-connect --status-update ─────────────────────────────────────────────
@@ -1595,8 +1598,12 @@ Commands:
                     Propagate SSH key auth along a chain of hosts.
                     Each hop gets key-based access to the next one.
                     --sudo enables passwordless sudo on the last host.
-  chain-connect --status
+  chain-connect --status [--format text|diagram|json|html]
                     Show all saved chains and their last-verified status.
+                    --format diagram renders a topology diagram made of text;
+                    --format json emits engine-neutral graph data;
+                    --format html writes a self-contained browser viewer.
+                    --diagram, --json and --html are shortcuts for --format.
   chain-connect --status-update
                     Probe each hop live and update the saved status.
   install-dependencies [--low-stamina|--high-stamina] [--skip-vagrant]
@@ -1629,6 +1636,12 @@ Examples:
                                  SSH chain: origin → macbook → libretranslate.
   baremetal chain-connect --status
                                  Show saved chains and connectivity status.
+  baremetal chain-connect --status --format diagram
+                                 Show saved chains as a text diagram.
+  baremetal chain-connect --status --format json > topology.json
+                                 Export topology data for a browser graph.
+  baremetal chain-connect --status --format html > topology.html
+                                 Self-contained interactive browser diagram.
   baremetal chain-connect --status-update
                                  Probe each hop live and update the status.
 

@@ -81,7 +81,7 @@ ln -s "$(pwd)/baremetal" ~/.local/bin/baremetal
 | `baremetal sync <name>` | Import a running legacy `default` VM into the registry under `<name>`. |
 | `baremetal connect <origin-ip> <target-ip> [--sudo]` | Set up SSH key auth from one VM to another; `--sudo` enables passwordless sudo on the target. |
 | `baremetal chain-connect <IP1> <IP2> [<IP3> ...] [--sudo]` | Propagate SSH key auth along a chain of hosts (each hop can SSH to the next). |
-| `baremetal chain-connect --status` | Show saved chains and their last-verified connectivity status. |
+| `baremetal chain-connect --status` | Show saved chains and their last-verified connectivity status. Supports `--format text\|diagram\|json\|html`. |
 | `baremetal chain-connect --status-update` | Probe each hop live and update the saved status. |
 | `baremetal install-dependencies [--low-stamina\|--high-stamina] [--skip-vagrant]` | Install what `baremetal up` needs on a fresh host (ruby, Vagrant, VirtualBox, SSH key, `ansible/vagrant/.env`). |
 | `baremetal help` | Print usage reference. |
@@ -391,6 +391,7 @@ then propagates IP1's key to all deeper hops:
 | `--sudo` | Enable passwordless `sudo` on the **last** host in the chain. |
 | `--user <name>` | SSH user for all hops (default: `vagrant`). |
 | `--status` | Show saved chains and their last-verified connectivity status (no probing). |
+| `--format <fmt>` | With `--status`, choose `text` (default, original output), `diagram` (topology diagram made of text), `json` (engine-neutral graph data) or `html` (self-contained browser viewer). `--diagram`, `--json` and `--html` are shortcuts. |
 | `--status-update` | Probe each hop live and update the saved status. |
 
 ### Checking chain health
@@ -402,6 +403,19 @@ the chain live without remembering the IPs:
 ```bash
 # Show saved status (instant, no SSH):
 baremetal chain-connect --status
+
+# Same information as a Unicode topology diagram:
+baremetal chain-connect --status --format diagram
+# shortcut: baremetal chain-connect --status --diagram
+
+# Export topology data (nodes + links) for a browser graph engine:
+baremetal chain-connect --status --format json > topology.json
+# shortcut: baremetal chain-connect --status --json > topology.json
+
+# Self-contained interactive browser diagram (no server needed):
+baremetal chain-connect --status --format html > topology.html
+xdg-open topology.html
+# shortcut: baremetal chain-connect --status --html > topology.html
 
 # Probe all saved chains live and update status:
 baremetal chain-connect --status-update
@@ -418,6 +432,51 @@ baremetal chain-connect --status-update 192.168.56.10 192.168.129.156 192.168.12
 
 This creates the chain entry in `.baremetal-chains.yml` so future
 `--status` and `--status-update` (without IPs) include it.
+
+### Visualizing the topology
+
+`--status --format diagram` renders each saved chain as a text diagram with
+hostname/IP boxes, hop edges marked `✔` (ok), `✘` (failed) or `?`
+(unchecked), and node roles (origin / intermediate / target). Direct-from-origin
+hops (SSH key propagation) are listed under each chain, and a closing
+"Machines" overview shows every machine once with its roles and chains.
+The drawing uses UTF-8 box characters, falling back to plain ASCII on
+non-UTF-8 terminals. No extra dependency is needed.
+
+`--status --format json` writes a stable, engine-neutral graph object to
+stdout, suitable for D3, Cytoscape.js, Vis.js, Mermaid converters or a custom
+browser viewer:
+
+```json
+{
+  "version": 1,
+  "generated_at": "…",
+  "source": "ansible/vagrant/.baremetal-chains.yml",
+  "chains": [ { "id": "…", "ips": ["…"], "user": "vagrant", "sudo": false, "created": "…", "last_verified": "…" } ],
+  "nodes": [ { "id": "…", "ip": "…", "hostname": "…", "label": "…", "roles": ["origin"], "chains": ["…"], "user": "vagrant", "sudo": false } ],
+  "links": [ { "id": "IP1->IP2", "source": "IP1", "target": "IP2", "kind": "consecutive", "hop_index": 1, "status": "ok", "verified": "…", "chains": ["…"] } ]
+}
+```
+
+Nodes are keyed by IP; `links[].kind` is `consecutive` for chain hops and
+`direct` for origin-to-deeper access. This keeps the rendering choice in the
+frontend and adds no browser dependency to baremetal.
+
+`--status --format html` goes one step further and produces a
+**self-contained HTML page**: the same JSON is embedded and rendered by
+[Cytoscape.js](https://js.cytoscape.org/) with the
+[dagre](https://github.com/dagrejs/dagre) layered layout. Open it with any
+browser by double-clicking the file — no server required. Nodes are coloured
+by role (green origin, brown intermediate, blue target), edges by status
+(solid green ok, dashed red fail, dashed grey unchecked), and hovering shows
+chains and verification times. The graph engine loads from a pinned jsDelivr
+CDN URL; if the machine is offline the page falls back to readable static
+tables built from the embedded JSON, and `--format json` output keeps working
+with any other engine (D3, Vis.js, Graphviz, Mermaid converters, ...).
+
+If you prefer another rendering engine, replace `--format html` with
+`--format json` and feed the output to it; the schema above is stable and
+versioned (`"version": 1`).
 
 ### Re-running the command
 

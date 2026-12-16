@@ -5,6 +5,21 @@ tags on `master`; each release ships a `git archive` tarball with a
 SHA256SUMS file and a detached GPG signature (key `41CBD5950866AE66`,
 public key bundled at `tools/keys/release-signing.asc`).
 
+## [Unreleased]
+
+- `chain-connect --status` now supports `--format text|diagram|json|html`
+  (with `--diagram` / `--json` / `--html` shortcuts):
+  - `diagram` renders the topology as a drawing made of text (UTF-8 box
+    drawing with an ASCII fallback for non-UTF-8 terminals), including node
+    roles and a cross-chain machines overview.
+  - `json` emits a stable, engine-neutral topology document (version 1:
+    `chains`, `nodes`, `links` with statuses and verification times) that can
+    feed any graph engine.
+  - `html` embeds that JSON in a self-contained page rendered with
+    Cytoscape.js + dagre (pinned CDN), falling back to readable static tables
+    when offline.
+  - The original `text` output remains the default.
+
 ## [1.0.0] - 2026-12-07
 
 First released version. Snapshot of `master` as it stood at this tag:
