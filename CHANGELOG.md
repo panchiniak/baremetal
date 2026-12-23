@@ -7,6 +7,8 @@ public key bundled at `tools/keys/release-signing.asc`).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-23
+
 - New `baremetal assign` verb: give an already-registered machine (e.g. one
   that only answers on `127.0.0.1` via forwarded ports) a `--fixed-ip`
   and/or `--fixed-ip-public` address — with optional explicit IP values
@@ -26,6 +28,8 @@ public key bundled at `tools/keys/release-signing.asc`).
     Cytoscape.js + dagre (pinned CDN), falling back to readable static tables
     when offline.
   - The original `text` output remains the default.
+- Release tooling: drop `--batch` from artifact signing so pinentry can
+  prompt interactively, and refresh the bundled release-signing public key.
 
 ## [1.0.0] - 2026-12-07
 
@@ -44,3 +48,4 @@ First released version. Snapshot of `master` as it stood at this tag:
   archive (export-subst).
 
 [1.0.0]: https://github.com/panchiniak/baremetal/releases/tag/v1.0.0
+[1.1.0]: https://github.com/panchiniak/baremetal/releases/tag/v1.1.0
