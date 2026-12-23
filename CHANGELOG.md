@@ -7,6 +7,12 @@ public key bundled at `tools/keys/release-signing.asc`).
 
 ## [Unreleased]
 
+- `chain-connect` now supports a per-hop SSH user via `user@IP` hop syntax
+  (e.g. `baremetal chain-connect 192.168.56.10 rodrigo@192.168.129.35
+  192.168.129.154`).  Plain IPs keep using the `--user` default (`vagrant`),
+  the registry stores a per-hop `users` array, and `--status` /
+  `--status-update` probe each hop with its own user.
+
 ## [1.1.0] - 2026-12-23
 
 - New `baremetal assign` verb: give an already-registered machine (e.g. one

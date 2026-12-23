@@ -1514,29 +1514,31 @@ baremetal_run_chain_connect() {
   fi
 
   if [ "${#args[@]}" -lt 2 ]; then
-    baremetal_log "Usage: baremetal chain-connect <IP1> <IP2> [<IP3> ...] [--sudo] [--user <name>]"
+    baremetal_log "Usage: baremetal chain-connect [user@]<IP1> [user@]<IP2> [...] [--sudo] [--user <name>]"
     baremetal_log ""
     baremetal_log "  Propagates SSH key auth along a chain of hosts."
     baremetal_log "  Each hop gets key-based access to the next: IP1→IP2, IP2→IP3, ..."
     baremetal_log "  IP1's key is also propagated to all deeper hops."
     baremetal_log ""
+    baremetal_log "  [user@]<IP>     Per-hop SSH user, e.g. rodrigo@192.168.129.154."
+    baremetal_log "                  Plain IPs use the --user default (or vagrant)."
     baremetal_log "  --sudo           Enable passwordless sudo on the last host."
-    baremetal_log "  --user <name>    SSH user for all hops (default: vagrant)."
+    baremetal_log "  --user <name>    Default SSH user for hops given as plain IPs (default: vagrant)."
     baremetal_log "  --status         Show saved chains and their last-verified status."
     baremetal_log "  --status-update  Probe each hop live and update status."
-    baremetal_log "                   Pass IPs to register a chain without key setup."
+    baremetal_log "                   Pass hops to register a chain without key setup."
     baremetal_log "  --format FMT     Status format: text (default), diagram, json or html."
     baremetal_log "                   --diagram / --json / --html are shortcuts for --format."
     baremetal_log ""
     baremetal_log "Examples:"
     baremetal_log "  baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159"
-    baremetal_log "  baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159 --sudo"
+    baremetal_log "  baremetal chain-connect 192.168.56.10 rodrigo@192.168.129.156 192.168.129.159 --sudo"
     baremetal_log "  baremetal chain-connect --status"
     baremetal_log "  baremetal chain-connect --status --format diagram"
     baremetal_log "  baremetal chain-connect --status --format json > topology.json"
     baremetal_log "  baremetal chain-connect --status --format html > topology.html"
     baremetal_log "  baremetal chain-connect --status-update"
-    baremetal_log "  baremetal chain-connect --status-update 192.168.56.10 192.168.129.156 192.168.129.159"
+    baremetal_log "  baremetal chain-connect --status-update 192.168.56.10 rodrigo@192.168.129.156 192.168.129.159"
     exit 1
   fi
 
@@ -1582,8 +1584,8 @@ baremetal_chain_status_update() {
     echo ""
     echo "  No chains registered."
     echo ""
-    echo "  Create one with:  baremetal chain-connect <IP1> <IP2> [<IP3> ...]"
-    echo "  Or register an existing chain:  baremetal chain-connect --status-update <IP1> <IP2> [<IP3> ...]"
+    echo "  Create one with:  baremetal chain-connect [user@]<IP1> [user@]<IP2> [...]"
+    echo "  Or register an existing chain:  baremetal chain-connect --status-update [user@]<IP1> [user@]<IP2> [...]"
     echo ""
     return
   fi
@@ -1610,7 +1612,9 @@ baremetal_chain_status_update() {
       data = YAML.load_file(ARGV[0])
       cfg = data["chains"][ARGV[1]]
       exit 1 unless cfg
-      puts cfg["ips"].join(" ")
+      ips = cfg["ips"] || []
+      users = cfg["users"] || Array.new(ips.length, cfg["user"] || "vagrant")
+      puts ips.zip(users).map { |ip, u| "#{u}@#{ip}" }.join(" ")
     ' "$CHAINS_YML" "$chain_name")"
 
     # shellcheck disable=SC2206
@@ -1625,35 +1629,90 @@ baremetal_chain_status_update() {
 # to .baremetal-chains.yml.  Creates the entry if it doesn't exist yet.
 
 baremetal_chain_probe_and_save() {
-  local ips=("$@")
+  local raw=("$@")
+  local ips=() users=()
+  local default_user="vagrant"
+  local sudo_arg=""
+
+  # Split tokens: [user@]ip, --sudo, --user <name>.
+  local idx=0
+  while [[ $idx -lt ${#raw[@]} ]]; do
+    local token="${raw[$idx]}"
+    case "$token" in
+      --sudo) sudo_arg="true" ;;
+      --user)
+        idx=$((idx + 1))
+        default_user="${raw[$idx]:-vagrant}"
+        ;;
+      *)
+        if [[ "$token" == *@* ]]; then
+          local hop_user="${token%%@*}"
+          local hop_ip="${token#*@}"
+          if [[ -z "$hop_user" || -z "$hop_ip" ]]; then
+            echo "ERROR: Invalid hop '$token' (expected [user@]IP, e.g. rodrigo@192.168.129.154)"
+            return 1
+          fi
+          users+=("$hop_user")
+          ips+=("$hop_ip")
+        else
+          ips+=("$token")
+          users+=("")
+        fi
+        ;;
+    esac
+    idx=$((idx + 1))
+  done
+
+  if [[ ${#ips[@]} -lt 2 ]]; then
+    echo "Usage: baremetal chain-connect --status-update [user@]<IP1> [user@]<IP2> [...]"
+    return 1
+  fi
+
   local total_hops=$(( ${#ips[@]} - 1 ))
   local chain_name="${ips[0]}-${ips[$(( ${#ips[@]} - 1 ))]}"
   local ssh_opts="-n -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes"
 
-  # Read user from existing entry, or default to vagrant.
-  local user="vagrant"
+  # Fill unspecified users from the existing entry, then the default.
   local sudo_flag="false"
+  local existing_out=""
+  local existing_users=()
   if [ -f "$CHAINS_YML" ]; then
-    local existing
-    existing="$(ruby -ryaml -e '
+    existing_out="$(ruby -ryaml -e '
       data = YAML.load_file(ARGV[0])
       cfg = (data["chains"] || {})[ARGV[1]]
       if cfg
-        puts cfg["user"] || "vagrant"
+        ips = cfg["ips"] || []
+        users = cfg["users"] || Array.new(ips.length, cfg["user"] || "vagrant")
+        puts users.join(" ")
         puts cfg["sudo"] ? "true" : "false"
-      else
-        puts "vagrant"
-        puts "false"
       end
     ' "$CHAINS_YML" "$chain_name" 2>/dev/null)" || true
-    user="$(echo "$existing" | sed -n '1p')"
-    sudo_flag="$(echo "$existing" | sed -n '2p')"
-    user="${user:-vagrant}"
-    sudo_flag="${sudo_flag:-false}"
+    # shellcheck disable=SC2206
+    existing_users=($(echo "$existing_out" | sed -n '1p'))
+    sudo_flag="$(echo "$existing_out" | sed -n '2p')"
+  fi
+  sudo_flag="${sudo_flag:-false}"
+  if [ -n "$sudo_arg" ]; then
+    sudo_flag="$sudo_arg"
   fi
 
+  for (( ui=0; ui < ${#users[@]}; ui++ )); do
+    if [[ -z "${users[$ui]}" ]]; then
+      if [[ $ui -lt ${#existing_users[@]} && -n "${existing_users[$ui]}" ]]; then
+        users[$ui]="${existing_users[$ui]}"
+      else
+        users[$ui]="$default_user"
+      fi
+    fi
+  done
+
+  local display=""
+  for (( d=0; d < ${#ips[@]}; d++ )); do
+    display="${display}${users[$d]}@${ips[$d]} "
+  done
+
   echo ""
-  echo "  Probing chain: ${chain_name}  (${ips[*]})"
+  echo "  Probing chain: ${chain_name}  (${display})"
   echo ""
 
   local now
@@ -1665,18 +1724,18 @@ baremetal_chain_probe_and_save() {
   # first host (which has keys authorized on all chain members).
   declare -A hostnames
   echo "  Resolving hostnames..."
-  local first_ssh_cmd="ssh ${ssh_opts} ${user}@${ips[0]}"
+  local first_ssh_cmd="ssh ${ssh_opts} ${users[0]}@${ips[0]}"
   for (( h=0; h < ${#ips[@]}; h++ )); do
     local hip="${ips[$h]}"
     local hname
     if [[ $h -eq 0 ]]; then
       # First host: reach directly from this machine.
       # shellcheck disable=SC2086
-      hname="$(ssh ${ssh_opts} ${user}@${hip} hostname 2>/dev/null)" || hname=""
+      hname="$(ssh ${ssh_opts} ${users[$h]}@${hip} hostname 2>/dev/null)" || hname=""
     else
       # Deeper hosts: ask the first host to resolve (it can reach everyone).
       # shellcheck disable=SC2086
-      hname="$(${first_ssh_cmd} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=5 ${user}@${hip} hostname" 2>/dev/null)" || hname=""
+      hname="$(${first_ssh_cmd} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=5 ${users[$h]}@${hip} hostname" 2>/dev/null)" || hname=""
     fi
     hname="${hname:-unknown}"
     hostnames["$hip"]="$hname"
@@ -1695,22 +1754,22 @@ baremetal_chain_probe_and_save() {
 
     local origin_ssh
     if [[ $i -eq 0 ]]; then
-      origin_ssh="ssh ${ssh_opts} ${user}@${origin_ip}"
+      origin_ssh="ssh ${ssh_opts} ${users[$i]}@${origin_ip}"
     else
       local jumps=""
       for (( j=0; j < i; j++ )); do
         if [[ -n "$jumps" ]]; then
-          jumps="${jumps},${user}@${ips[$j]}"
+          jumps="${jumps},${users[$j]}@${ips[$j]}"
         else
-          jumps="${user}@${ips[$j]}"
+          jumps="${users[$j]}@${ips[$j]}"
         fi
       done
-      origin_ssh="ssh ${ssh_opts} -o ProxyJump=${jumps} ${user}@${origin_ip}"
+      origin_ssh="ssh ${ssh_opts} -o ProxyJump=${jumps} ${users[$i]}@${origin_ip}"
     fi
 
     local result status
     # shellcheck disable=SC2086
-    result="$(${origin_ssh} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=5 -o BatchMode=yes ${user}@${target_ip} 'echo SSH_OK'" 2>&1)" || true
+    result="$(${origin_ssh} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=5 -o BatchMode=yes ${users[$((i+1))]}@${target_ip} 'echo SSH_OK'" 2>&1)" || true
 
     if echo "$result" | grep -q "SSH_OK"; then
       status="ok"
@@ -1728,14 +1787,14 @@ baremetal_chain_probe_and_save() {
     echo ""
     echo "  Direct from ${ips[0]} (${hostnames[${ips[0]}]}):"
 
-    local first_ssh="ssh ${ssh_opts} ${user}@${ips[0]}"
+    local first_ssh="ssh ${ssh_opts} ${users[0]}@${ips[0]}"
     for (( t=2; t < ${#ips[@]}; t++ )); do
       local deep_ip="${ips[$t]}"
       local hop_key="${ips[0]}->${deep_ip}"
 
       local result status
       # shellcheck disable=SC2086
-      result="$(${first_ssh} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=5 -o BatchMode=yes ${user}@${deep_ip} 'echo SSH_OK'" 2>&1)" || true
+      result="$(${first_ssh} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=5 -o BatchMode=yes ${users[$t]}@${deep_ip} 'echo SSH_OK'" 2>&1)" || true
 
       if echo "$result" | grep -q "SSH_OK"; then
         status="ok"
@@ -1753,6 +1812,12 @@ baremetal_chain_probe_and_save() {
   local ips_ruby=""
   for ip in "${ips[@]}"; do
     ips_ruby="${ips_ruby}\"${ip}\","
+  done
+
+  # Build users data for ruby (aligned with ips).
+  local users_ruby=""
+  for hop_user in "${users[@]}"; do
+    users_ruby="${users_ruby}\"${hop_user}\","
   done
 
   # Build hostnames data for ruby.
@@ -1776,9 +1841,9 @@ baremetal_chain_probe_and_save() {
     path = ARGV[0]
     chain_name = ARGV[1]
     now = ARGV[2]
-    user = ARGV[3]
-    sudo_flag = ARGV[4] == "true"
+    enable_sudo = ARGV[3] == "true"
     ips = ['"${ips_ruby}"']
+    users = ['"${users_ruby}"']
     hops = {'"${hops_ruby}"'}
     hostnames = {'"${hostnames_ruby}"'}
 
@@ -1788,16 +1853,17 @@ baremetal_chain_probe_and_save() {
     existing = data["chains"][chain_name] || {}
     data["chains"][chain_name] = {
       "ips" => ips,
+      "users" => users,
+      "user" => users[0],
       "hostnames" => hostnames,
-      "user" => user,
-      "sudo" => sudo_flag,
+      "sudo" => enable_sudo,
       "created" => existing["created"] || now,
       "last_verified" => now,
       "hops" => hops,
     }
 
     File.write(path, YAML.dump(data))
-  ' "$CHAINS_YML" "$chain_name" "$now" "$user" "$sudo_flag"
+  ' "$CHAINS_YML" "$chain_name" "$now" "$sudo_flag"
 
   echo ""
   echo "  Status updated in $(basename "$CHAINS_YML")."
@@ -1835,9 +1901,11 @@ Commands:
   connect  <origin-ip> <target-ip> [--sudo]
                     Set up SSH key auth from origin VM to target VM.
                     --sudo also enables passwordless sudo on the target.
-  chain-connect <IP1> <IP2> [<IP3> ...] [--sudo] [--user <name>]
+  chain-connect [user@]<IP1> [user@]<IP2> [...] [--sudo] [--user <name>]
                     Propagate SSH key auth along a chain of hosts.
                     Each hop gets key-based access to the next one.
+                    Each hop may pin its own user (rodrigo@192.168.129.154);
+                    plain IPs use the --user default (or vagrant).
                     --sudo enables passwordless sudo on the last host.
   chain-connect --status [--format text|diagram|json|html]
                     Show all saved chains and their last-verified status.
@@ -1878,6 +1946,8 @@ Examples:
                                  Same, plus passwordless sudo on target.
   baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159
                                  SSH chain: origin → macbook → libretranslate.
+  baremetal chain-connect 192.168.56.10 rodrigo@192.168.129.156 192.168.129.159
+                                 Same chain, hop 2 uses the rodrigo user.
   baremetal chain-connect --status
                                  Show saved chains and connectivity status.
   baremetal chain-connect --status --format diagram

@@ -12,43 +12,66 @@
 # Deeper hops are reached through SSH ProxyJump chains built automatically.
 #
 # Usage:
-#   ./setup-vm-ssh-chain.sh <IP1> <IP2> [<IP3> ...] [--sudo] [--user <name>]
+#   ./setup-vm-ssh-chain.sh [user@]<IP1> [user@]<IP2> [...] [--sudo] [--user <name>]
 #
 # Options:
 #   --sudo           Enable passwordless sudo on the *last* host in the chain.
-#   --user <name>    SSH user for all hops (default: vagrant).
+#   --user <name>    Default SSH user for hops written as plain IPs (default: vagrant).
+#
+# Each hop may pin its own user with the user@IP form:
+#   ./setup-vm-ssh-chain.sh 192.168.56.10 rodrigo@192.168.129.35 192.168.129.154 --sudo
 #
 # Examples:
 #   ./setup-vm-ssh-chain.sh 192.168.56.10 192.168.129.156 192.168.129.159
-#   ./setup-vm-ssh-chain.sh 192.168.56.10 192.168.129.156 192.168.129.159 --sudo
+#   ./setup-vm-ssh-chain.sh 192.168.56.10 rodrigo@192.168.129.156 192.168.129.159 --sudo
 set -euo pipefail
 
-SSH_USER="vagrant"
+DEFAULT_USER="vagrant"
 SSH_BASE_OPTS="-o StrictHostKeyChecking=accept-new -o ConnectTimeout=15"
 ENABLE_SUDO=false
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 usage() {
-  echo "Usage: $0 <IP1> <IP2> [<IP3> ...] [--sudo] [--user <name>]"
+  echo "Usage: $0 [user@]<IP1> [user@]<IP2> [...] [--sudo] [--user <name>]"
   echo
   echo "  Propagates SSH key auth along a chain of hosts."
   echo "  IP1→IP2, IP2→IP3, ... so each hop can SSH to the next."
   echo
-  echo "  --sudo         Enable passwordless sudo on the last host."
-  echo "  --user <name>  SSH user for all hops (default: vagrant)."
+  echo "  [user@]IP     Per-hop SSH user, e.g. rodrigo@192.168.129.154."
+  echo "  --sudo        Enable passwordless sudo on the last host."
+  echo "  --user <name> Default SSH user for hops given as plain IPs (default: vagrant)."
   exit 1
 }
 
-IPS=()
+POSITIONAL=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --sudo)       ENABLE_SUDO=true; shift ;;
-    --user)       SSH_USER="${2:?--user requires a value}"; shift 2 ;;
+    --user)       DEFAULT_USER="${2:?--user requires a value}"; shift 2 ;;
     --help|-h)    usage ;;
     -*)           echo "Unknown option: $1"; usage ;;
-    *)            IPS+=("$1"); shift ;;
+    *)            POSITIONAL+=("$1"); shift ;;
   esac
+done
+
+# Split each positional token into user/IP.  Plain IPs take the default user.
+IPS=()
+USERS=()
+for token in "${POSITIONAL[@]}"; do
+  if [[ "$token" == *@* ]]; then
+    hop_user="${token%%@*}"
+    hop_ip="${token#*@}"
+    if [[ -z "$hop_user" || -z "$hop_ip" ]]; then
+      echo "ERROR: Invalid hop '$token' (expected [user@]IP, e.g. rodrigo@192.168.129.154)"
+      exit 1
+    fi
+    USERS+=("$hop_user")
+    IPS+=("$hop_ip")
+  else
+    IPS+=("$token")
+    USERS+=("$DEFAULT_USER")
+  fi
 done
 
 if [[ ${#IPS[@]} -lt 2 ]]; then
@@ -58,7 +81,7 @@ if [[ ${#IPS[@]} -lt 2 ]]; then
 fi
 
 echo "[chain-connect] Chain: ${IPS[*]}"
-echo "[chain-connect] User:  ${SSH_USER}"
+echo "[chain-connect] Users: ${USERS[*]}  (default: ${DEFAULT_USER})"
 echo "[chain-connect] Sudo on last hop: ${ENABLE_SUDO}"
 echo "[chain-connect] Hops to configure: $(( ${#IPS[@]} - 1 ))"
 echo
@@ -69,19 +92,20 @@ echo
 ssh_cmd_for_hop() {
   local hop_index="$1"
   local target_ip="${IPS[$hop_index]}"
+  local target_user="${USERS[$hop_index]}"
 
   if [[ $hop_index -eq 0 ]]; then
-    echo "ssh ${SSH_BASE_OPTS} ${SSH_USER}@${target_ip}"
+    echo "ssh ${SSH_BASE_OPTS} ${target_user}@${target_ip}"
   else
     local jumps=""
     for (( j=0; j < hop_index; j++ )); do
       if [[ -n "$jumps" ]]; then
-        jumps="${jumps},${SSH_USER}@${IPS[$j]}"
+        jumps="${jumps},${USERS[$j]}@${IPS[$j]}"
       else
-        jumps="${SSH_USER}@${IPS[$j]}"
+        jumps="${USERS[$j]}@${IPS[$j]}"
       fi
     done
-    echo "ssh ${SSH_BASE_OPTS} -o ProxyJump=${jumps} ${SSH_USER}@${target_ip}"
+    echo "ssh ${SSH_BASE_OPTS} -o ProxyJump=${jumps} ${target_user}@${target_ip}"
   fi
 }
 
@@ -117,7 +141,7 @@ for (( i=0; i < TOTAL_HOPS; i++ )); do
 set -euo pipefail
 
 TARGET_IP='${TARGET_IP}'
-TARGET_USER='${SSH_USER}'
+TARGET_USER='${USERS[$((i+1))]}'
 # Inner ssh must use -n to avoid consuming the heredoc stdin.
 SSHOPTS="-n -o StrictHostKeyChecking=no -o ConnectTimeout=10"
 
@@ -205,7 +229,7 @@ if [[ $TOTAL_HOPS -gt 1 ]]; then
 set -euo pipefail
 SSHOPTS="-n -o StrictHostKeyChecking=no -o ConnectTimeout=10"
 PUBKEY='${FIRST_PUBKEY}'
-TARGET_USER='${SSH_USER}'
+TARGET_USER='${USERS[$t]}'
 TARGET_IP='${DEEP_IP}'
 
 # Ensure authorized_keys exists.
@@ -235,7 +259,7 @@ KNOWNHOSTS_SCRIPT
 
       # Verify IP1 can reach the deep target directly.
       # shellcheck disable=SC2086,SC2029
-      VERIFY="$(${FIRST_SSH} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=10 ${SSH_USER}@${DEEP_IP} 'echo SSH_OK'" 2>&1)" || true
+      VERIFY="$(${FIRST_SSH} "ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=10 ${USERS[$t]}@${DEEP_IP} 'echo SSH_OK'" 2>&1)" || true
       if echo "$VERIFY" | grep -q "SSH_OK"; then
         echo "  ✔ ${IPS[0]} → ${DEEP_IP} works directly."
       else
@@ -252,7 +276,7 @@ LAST_INDEX=$(( ${#IPS[@]} - 1 ))
 LAST_IP="${IPS[$LAST_INDEX]}"
 
 if [[ "$ENABLE_SUDO" = true ]]; then
-  echo "[chain-connect] Enabling passwordless sudo for ${SSH_USER} on ${LAST_IP}..."
+  echo "[chain-connect] Enabling passwordless sudo for ${USERS[$LAST_INDEX]} on ${LAST_IP}..."
 
   # Reach the last hop via its predecessor.
   PENULT_INDEX=$(( LAST_INDEX - 1 ))
@@ -261,7 +285,7 @@ if [[ "$ENABLE_SUDO" = true ]]; then
   # shellcheck disable=SC2086,SC2029
   ${PENULT_SSH} bash -s <<SUDO_SCRIPT
 set -euo pipefail
-TARGET_USER='${SSH_USER}'
+TARGET_USER='${USERS[$LAST_INDEX]}'
 TARGET_IP='${LAST_IP}'
 SSHOPTS="-n -o StrictHostKeyChecking=no -o ConnectTimeout=10"
 SUDOERS_FILE="/etc/sudoers.d/\${TARGET_USER}-nopasswd"
@@ -325,13 +349,19 @@ for ip in "${IPS[@]}"; do
   IPS_RUBY="${IPS_RUBY}\"${ip}\","
 done
 
+# Build the users array for Ruby (aligned with IPS).
+USERS_RUBY=""
+for hop_user in "${USERS[@]}"; do
+  USERS_RUBY="${USERS_RUBY}\"${hop_user}\","
+done
+
 ruby -ryaml -e '
   path = ARGV[0]
   chain_name = ARGV[1]
   now = ARGV[2]
-  user = ARGV[3]
-  enable_sudo = ARGV[4] == "true"
+  enable_sudo = ARGV[3] == "true"
   ips = ['"${IPS_RUBY}"']
+  users = ['"${USERS_RUBY}"']
   hops = {'"${HOPS_RUBY}"'}
 
   data = File.exist?(path) ? (YAML.load_file(path) || {}) : {}
@@ -339,7 +369,8 @@ ruby -ryaml -e '
 
   data["chains"][chain_name] = {
     "ips" => ips,
-    "user" => user,
+    "users" => users,
+    "user" => users[0],
     "sudo" => enable_sudo,
     "created" => data.dig("chains", chain_name, "created") || now,
     "last_verified" => now,
@@ -347,7 +378,7 @@ ruby -ryaml -e '
   }
 
   File.write(path, YAML.dump(data))
-' "$CHAINS_YML" "$CHAIN_NAME" "$NOW" "$SSH_USER" "$ENABLE_SUDO"
+' "$CHAINS_YML" "$CHAIN_NAME" "$NOW" "$ENABLE_SUDO"
 
 echo "[chain-connect] Chain saved to $(basename "$CHAINS_YML") as '${CHAIN_NAME}'."
 echo
@@ -373,5 +404,5 @@ fi
 echo
 echo "  From inside ${IPS[0]}, you can SSH directly to any host in the chain:"
 for (( t=1; t < ${#IPS[@]}; t++ )); do
-  echo "    ssh ${SSH_USER}@${IPS[$t]}"
+  echo "    ssh ${USERS[$t]}@${IPS[$t]}"
 done

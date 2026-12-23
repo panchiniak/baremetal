@@ -81,7 +81,7 @@ ln -s "$(pwd)/baremetal" ~/.local/bin/baremetal
 | `baremetal info <name>` | Show detailed host → guest port mappings and fixed IP for one machine. |
 | `baremetal sync <name>` | Import a running legacy `default` VM into the registry under `<name>`. |
 | `baremetal connect <origin-ip> <target-ip> [--sudo]` | Set up SSH key auth from one VM to another; `--sudo` enables passwordless sudo on the target. |
-| `baremetal chain-connect <IP1> <IP2> [<IP3> ...] [--sudo]` | Propagate SSH key auth along a chain of hosts (each hop can SSH to the next). |
+| `baremetal chain-connect [user@]<IP1> [user@]<IP2> [...] [--sudo] [--user <name>]` | Propagate SSH key auth along a chain of hosts (each hop can SSH to the next). Each hop may pin its own user (`rodrigo@192.168.129.154`); plain IPs use the `--user` default (or `vagrant`). |
 | `baremetal chain-connect --status` | Show saved chains and their last-verified connectivity status. Supports `--format text\|diagram\|json\|html`. |
 | `baremetal chain-connect --status-update` | Probe each hop live and update the saved status. |
 | `baremetal install-dependencies [--low-stamina\|--high-stamina] [--skip-vagrant]` | Install what `baremetal up` needs on a fresh host (ruby, Vagrant, VirtualBox, SSH key, `ansible/vagrant/.env`). |
@@ -362,12 +362,24 @@ baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159
 # Same, with passwordless sudo on the last host:
 baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159 --sudo
 
+# Per-hop user: hop 2 connects as rodrigo, the rest as vagrant:
+baremetal chain-connect 192.168.56.10 rodrigo@192.168.129.35 192.168.129.154
+
+# Global default user for all plain-IP hops:
+baremetal chain-connect 192.168.56.10 192.168.129.156 192.168.129.159 --user rodrigo
+
 # Two-hop chain (equivalent to 'baremetal connect'):
 baremetal chain-connect 192.168.56.10 192.168.56.11
 
 # Longer chains work too:
 baremetal chain-connect 10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4
 ```
+
+Hops may be written either as plain IPs (which use `--user <name>`, default
+`vagrant`) or as `user@IP` to pin that hop's SSH user individually.  This
+matters when a machine in the chain was provisioned with a non-`vagrant`
+user (e.g. a VM created by `rodrigo`): the key push for that hop targets
+`user@IP` instead of `vagrant@IP`.
 
 After running the command:
 
@@ -398,7 +410,8 @@ then propagates IP1's key to all deeper hops:
 | Flag | Effect |
 |---|---|
 | `--sudo` | Enable passwordless `sudo` on the **last** host in the chain. |
-| `--user <name>` | SSH user for all hops (default: `vagrant`). |
+| `--user <name>` | Default SSH user for hops written as plain IPs (default: `vagrant`). |
+| `user@IP` hop | Pin a hop's SSH user individually, e.g. `rodrigo@192.168.129.154`. |
 | `--status` | Show saved chains and their last-verified connectivity status (no probing). |
 | `--format <fmt>` | With `--status`, choose `text` (default, original output), `diagram` (topology diagram made of text), `json` (engine-neutral graph data) or `html` (self-contained browser viewer). `--diagram`, `--json` and `--html` are shortcuts. |
 | `--status-update` | Probe each hop live and update the saved status. |

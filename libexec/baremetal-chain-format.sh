@@ -106,7 +106,7 @@ baremetal_chain_format_text() {
     chains.each do |name, cfg|
       ips = cfg["ips"] || []
       hostnames = cfg["hostnames"] || {}
-      user = cfg["user"] || "vagrant"
+      users = cfg["users"] || Array.new(ips.length, cfg["user"] || "vagrant")
       sudo_flag = cfg["sudo"] ? "yes" : "no"
       created = cfg["created"] || "unknown"
       last_verified = cfg["last_verified"] || "never"
@@ -117,10 +117,16 @@ baremetal_chain_format_text() {
 
       path_str = ips.map { |ip| fmt.call(ip) }.join(" → ")
 
+      user_line = if users.uniq.length == 1
+                    "User:  #{users[0]}"
+                  else
+                    "Users: " + ips.zip(users).map { |ip, u| "#{u}@#{ip}" }.join(", ")
+                  end
+
       puts ""
       puts "  Chain: #{name}"
       puts "  Path:  #{path_str}"
-      puts "  User:  #{user}"
+      puts "  #{user_line}"
       puts "  Sudo:  #{sudo_flag} (last host)"
       puts "  Created:       #{created}"
       puts "  Last verified: #{last_verified}"
@@ -214,7 +220,8 @@ baremetal_chain_format_diagram() {
       ips = (cfg["ips"] || []).map(&:to_s)
       hostnames = cfg["hostnames"] || {}
       hops = cfg["hops"] || {}
-      user = cfg["user"] || "vagrant"
+      users = cfg["users"] || Array.new(ips.length, cfg["user"] || "vagrant")
+      user_str = users.uniq.length == 1 ? users[0].to_s : ips.zip(users).map { |ip, u| "#{u}@#{ip}" }.join(",")
       sudo_flag = cfg["sudo"] ? "yes" : "no"
       created = cfg["created"] || "unknown"
       last_verified = cfg["last_verified"] || "never"
@@ -246,7 +253,7 @@ baremetal_chain_format_diagram() {
       box_bot_tee   = bl + hz * (center - 1) + tee_dn + hz * (middle_w - center) + br
 
       lines = []
-      lines << "user: #{user}   sudo(last): #{sudo_flag}   created: #{created}"
+      lines << "user: #{user_str}   sudo(last): #{sudo_flag}   created: #{created}"
       lines << "last verified: #{last_verified}"
       lines << ""
 
@@ -336,6 +343,7 @@ baremetal_chain_format_json() {
       ips = (cfg["ips"] || []).map(&:to_s)
       hostnames = cfg["hostnames"] || {}
       hops = cfg["hops"] || {}
+      users = cfg["users"] || Array.new(ips.length, cfg["user"] || "vagrant")
 
       ips.each_with_index do |ip, index|
         hostname = hostnames[ip]
@@ -353,7 +361,7 @@ baremetal_chain_format_json() {
           "label" => hostname || ip,
           "roles" => [],
           "chains" => [],
-          "user" => cfg["user"] || "vagrant",
+          "user" => users[index],
           "sudo" => !!cfg["sudo"],
           "created" => cfg["created"],
           "last_verified" => cfg["last_verified"]
@@ -365,7 +373,8 @@ baremetal_chain_format_json() {
       chains_json << {
         "id" => name.to_s,
         "ips" => ips,
-        "user" => cfg["user"] || "vagrant",
+        "users" => users,
+        "user" => users[0],
         "sudo" => !!cfg["sudo"],
         "created" => cfg["created"],
         "last_verified" => cfg["last_verified"]
