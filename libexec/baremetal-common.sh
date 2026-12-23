@@ -132,6 +132,21 @@ baremetal_yaml_set_fixed_ip() {
   ' "$MACHINES_YML" "$name" "$ip" 2>/dev/null
 }
 
+# Print the machine name(s) that own a given private fixed_ip (empty if free).
+baremetal_yaml_find_fixed_ip_owner() {
+  local ip="$1"
+  if ! baremetal_yaml_exists; then
+    return 0
+  fi
+  ruby -ryaml -e '
+    data = YAML.load_file(ARGV[0])
+    machines = data["machines"] || {}
+    machines.each do |name, cfg|
+      puts name if cfg["fixed_ip"] == ARGV[1]
+    end
+  ' "$MACHINES_YML" "$ip" 2>/dev/null
+}
+
 # Get the fixed_ip_public for a machine (empty if none).
 baremetal_yaml_get_fixed_ip_public() {
   local name="$1"
@@ -790,6 +805,227 @@ baremetal_run_up() {
   baremetal_log "SSH port: $ssh_port"
   baremetal_log "Connect:  ssh vagrant@127.0.0.1 -p $ssh_port"
   baremetal_log "Or:       baremetal ssh $name"
+}
+
+# Give an already-registered machine a private and/or public network
+# address — useful for machines that only answer on 127.0.0.1 via forwarded
+# ports.  Changes are stored in the registry and apply on the next boot;
+# --reload applies them immediately (vagrant reload / up).
+baremetal_run_assign() {
+  local name=""
+  local use_fixed_ip=false
+  local fixed_ip_value=""
+  local use_fixed_ip_public=""
+  local fixed_ip_public_requested=false
+  local do_reload=false
+
+  # Parse arguments.
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --fixed-ip)
+        use_fixed_ip=true
+        shift
+        ;;
+      --fixed-ip=*)
+        use_fixed_ip=true
+        fixed_ip_value="${1#*=}"
+        shift
+        ;;
+      --fixed-ip-public)
+        use_fixed_ip_public="dhcp"
+        fixed_ip_public_requested=true
+        shift
+        ;;
+      --fixed-ip-public=*)
+        use_fixed_ip_public="${1#*=}"
+        fixed_ip_public_requested=true
+        shift
+        ;;
+      --reload)
+        do_reload=true
+        shift
+        ;;
+      -*)
+        baremetal_log "Unknown option: $1"
+        exit 1
+        ;;
+      *)
+        if [ -z "$name" ]; then
+          name="$1"
+        else
+          baremetal_log "Unexpected argument: $1"
+          exit 1
+        fi
+        shift
+        ;;
+    esac
+  done
+
+  if [ -z "$name" ]; then
+    baremetal_log "Usage: baremetal assign <name> [--fixed-ip[=<ip>]] [--fixed-ip-public[=<ip>]] [--reload]"
+    baremetal_log "  <name>       Machine name (e.g. 'default', 'dev1')"
+    baremetal_log "  --fixed-ip   Allocate a static private-network IP (192.168.56.0/21)"
+    baremetal_log "  --fixed-ip=<ip>"
+    baremetal_log "               Use this exact private-network IP instead of allocating one"
+    baremetal_log "  --fixed-ip-public"
+    baremetal_log "               Bridge the VM onto your LAN with a router-assigned (DHCP) IP"
+    baremetal_log "  --fixed-ip-public=<ip>"
+    baremetal_log "               Bridge the VM onto your LAN with this static IP"
+    baremetal_log "  --reload     Apply the change immediately (vagrant reload / up)"
+    exit 1
+  fi
+
+  if [ "$use_fixed_ip" = false ] && [ "$fixed_ip_public_requested" = false ]; then
+    baremetal_log "Nothing to assign for '$name'."
+    baremetal_log "Pass at least one of --fixed-ip or --fixed-ip-public."
+    exit 1
+  fi
+
+  # Validate explicit values.
+  if [ -n "$fixed_ip_value" ] && ! baremetal_validate_ipv4 "$fixed_ip_value"; then
+    baremetal_log "Invalid private IP: '$fixed_ip_value'"
+    exit 1
+  fi
+  if [ "$fixed_ip_public_requested" = true ]; then
+    case "$use_fixed_ip_public" in
+      ""|dhcp|auto) use_fixed_ip_public="dhcp" ;;
+      *)
+        if ! baremetal_validate_ipv4 "$use_fixed_ip_public"; then
+          baremetal_log "Invalid public IP: '$use_fixed_ip_public'"
+          baremetal_log "Use --fixed-ip-public (DHCP from your router) or"
+          baremetal_log "--fixed-ip-public=<IPv4> (e.g. --fixed-ip-public=192.168.129.60)."
+          exit 1
+        fi
+        ;;
+    esac
+  fi
+
+  if ! baremetal_detect_vagrant >/dev/null 2>&1; then
+    baremetal_log "Vagrant is not installed or not in PATH."
+    exit 1
+  fi
+
+  if [ ! -d "$VAGRANT_DIR" ]; then
+    baremetal_log "Vagrant directory not found: $VAGRANT_DIR"
+    baremetal_log "Run 'install.sh' first to set up the environment."
+    exit 1
+  fi
+
+  baremetal_yaml_init
+
+  if ! baremetal_yaml_machine_exists "$name"; then
+    baremetal_log "Machine '$name' is not registered."
+    baremetal_log "Create it first with: baremetal up $name [--fixed-ip] [--fixed-ip-public[=<ip>]]"
+    exit 1
+  fi
+
+  local changed=false
+
+  # ── Private fixed IP ──────────────────────────────────────────────
+  if [ "$use_fixed_ip" = true ]; then
+    local existing_ip new_ip owner
+    existing_ip="$(baremetal_yaml_get_fixed_ip "$name")"
+    if [ -n "$fixed_ip_value" ]; then
+      new_ip="$fixed_ip_value"
+      owner="$(baremetal_yaml_find_fixed_ip_owner "$new_ip" | grep -vxF "$name" | head -n1)"
+      if [ -n "$owner" ]; then
+        baremetal_log "ERROR: Private IP $new_ip is already assigned to machine '$owner'."
+        exit 1
+      fi
+      if ! echo "$new_ip" | grep -Eq '^192\.168\.(5[6-9]|6[0-3])\.'; then
+        baremetal_log "WARNING: $new_ip is outside the default host-only range 192.168.56.0/21."
+        baremetal_log "         Make sure VirtualBox has a host-only network that contains it."
+      fi
+      case "$new_ip" in
+        *.0|*.1|*.255)
+          baremetal_log "WARNING: $new_ip is a network/broadcast/host-adapter address — pick a regular host address."
+          ;;
+      esac
+    elif [ -z "$existing_ip" ]; then
+      new_ip="$(baremetal_allocate_fixed_ip)"
+    fi
+    if [ -n "$new_ip" ]; then
+      if [ "$existing_ip" = "$new_ip" ]; then
+        baremetal_log "Machine '$name' already has private IP: $existing_ip"
+      else
+        baremetal_yaml_set_fixed_ip "$name" "$new_ip"
+        changed=true
+        baremetal_log "  Private IP:     $new_ip (private_network)"
+        if [ -n "$existing_ip" ]; then
+          baremetal_log "                  (was $existing_ip)"
+        fi
+      fi
+    else
+      baremetal_log "Machine '$name' already has private IP: $existing_ip"
+    fi
+  fi
+
+  # ── Public IP (bridged LAN adapter) ───────────────────────────────
+  if [ "$fixed_ip_public_requested" = true ]; then
+    local existing_public_ip public_owner
+    existing_public_ip="$(baremetal_yaml_get_fixed_ip_public "$name")"
+    if [ "$use_fixed_ip_public" = "dhcp" ]; then
+      if [ "$existing_public_ip" != "dhcp" ]; then
+        baremetal_yaml_set_fixed_ip_public "$name" "dhcp"
+        changed=true
+        baremetal_log "  Public IP:      DHCP (public_network — assigned by your router)"
+      else
+        baremetal_log "Machine '$name' already uses DHCP for its public network."
+      fi
+    else
+      public_owner="$(baremetal_yaml_all_fixed_ip_publics | awk -v ip="$use_fixed_ip_public" -v me="$name" '$2 == ip && $1 != me { print $1; exit }')"
+      if [ -n "$public_owner" ]; then
+        baremetal_log "ERROR: Public IP $use_fixed_ip_public is already assigned to machine '$public_owner'."
+        exit 1
+      fi
+      if [ "$existing_public_ip" != "$use_fixed_ip_public" ]; then
+        baremetal_yaml_set_fixed_ip_public "$name" "$use_fixed_ip_public"
+        changed=true
+        baremetal_log "  Public IP:      $use_fixed_ip_public (public_network bridge)"
+        baremetal_log "                  Make sure this IP is free on your LAN and outside"
+        baremetal_log "                  your router's DHCP pool."
+      else
+        baremetal_log "Machine '$name' already has public IP: $use_fixed_ip_public"
+      fi
+    fi
+  fi
+
+  # ── Apply / advise ────────────────────────────────────────────────
+  local state
+  state="$(baremetal_vagrant_status "$name")"
+
+  if [ "$changed" = true ]; then
+    if [ "$do_reload" = true ]; then
+      if [ "$state" = "running" ]; then
+        baremetal_log "Applying changes: vagrant reload $name ..."
+        ( cd "$VAGRANT_DIR" && vagrant reload "$name" )
+      else
+        baremetal_log "Machine '$name' is not running. Starting it to apply changes..."
+        ( cd "$VAGRANT_DIR" && vagrant up "$name" )
+      fi
+    elif [ "$state" = "running" ]; then
+      baremetal_log "Machine '$name' is running."
+      baremetal_log "Apply the change now with:  baremetal assign $name --reload"
+      baremetal_log "  (or: cd $VAGRANT_DIR && vagrant reload $name)"
+    else
+      baremetal_log "Changes stored. They apply the next time you run: baremetal up $name"
+    fi
+  else
+    baremetal_log "No changes needed for '$name'."
+  fi
+
+  # ── Summary ───────────────────────────────────────────────────────
+  local final_fixed final_public
+  final_fixed="$(baremetal_yaml_get_fixed_ip "$name")"
+  final_public="$(baremetal_yaml_get_fixed_ip_public "$name")"
+  echo ""
+  baremetal_log "Current network settings for '$name':"
+  baremetal_log "  Private IP: ${final_fixed:--} (private_network)"
+  if [ "$final_public" = "dhcp" ]; then
+    baremetal_log "  Public IP:  DHCP (public_network)"
+  else
+    baremetal_log "  Public IP:  ${final_public:--} (public_network)"
+  fi
 }
 
 baremetal_run_down() {
@@ -1583,6 +1819,11 @@ Commands:
                     --fixed-ip-public bridges the VM onto your LAN: DHCP
                     (router-assigned IP) by default, or a static LAN IP when
                     given as --fixed-ip-public=<ip>.
+  assign   <name> [--fixed-ip[=<ip>]] [--fixed-ip-public[=<ip>]] [--reload]
+                    Give an existing registered machine a private and/or
+                    public network address (e.g. a machine that only answers
+                    on 127.0.0.1 via forwarded ports).  --reload applies the
+                    change immediately (vagrant reload / up).
   down     <name>   Halt a running VM.
   ssh      <name>   Open an SSH session to the VM.
   destroy  <name>   Destroy a VM and remove it from the registry.
@@ -1619,6 +1860,9 @@ Examples:
                                  Bridge dev1 onto your LAN (DHCP IP).
   baremetal up dev1 --fixed-ip-public=192.168.129.60
                                  Bridge dev1 onto your LAN with a static IP.
+  baremetal assign default --fixed-ip --fixed-ip-public --reload
+                                 Give the port-forwarded 'default' VM a
+                                 private IP plus a LAN (DHCP) IP, applied now.
   baremetal up dev1 --low-stamina
                                  Create dev1 with conservative resources
                                  (saved per-machine in the registry).
@@ -1657,6 +1901,9 @@ Fixed IP (VM-to-VM networking):
   You can also add --fixed-ip to an existing machine:
 
     baremetal up default --fixed-ip  # allocates IP for existing 'default'
+    baremetal assign default --fixed-ip
+                                      # same, without booting/starting it
+                                      # (add --reload to apply immediately)
 
   Use 'baremetal info <name>' to see the assigned IP.
 
@@ -1669,6 +1916,11 @@ Public IP (LAN networking):
         # bridged adapter, IP assigned automatically by the router's DHCP
     baremetal up vm1 --fixed-ip-public=192.168.129.60
         # bridged adapter with a static LAN IP
+
+  Add or change addresses on an existing machine without touching it:
+
+    baremetal assign vm1 --fixed-ip-public
+    baremetal assign vm1 --fixed-ip-public=192.168.129.60 --reload
 
   Static IPs must be free on the LAN and outside the router's DHCP pool
   (or reserved for the VM in the router).  The netmask used for static
@@ -1711,6 +1963,9 @@ baremetal_main() {
   case "$command" in
     up)
       baremetal_run_up "$@"
+      ;;
+    assign)
+      baremetal_run_assign "$@"
       ;;
     down)
       baremetal_run_down "$@"

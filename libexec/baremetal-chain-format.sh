@@ -96,7 +96,9 @@ EOF
 baremetal_chain_format_text() {
   local chains_yml="$1"
 
-  ruby -ryaml -e '
+  # `# encoding: utf-8` must open the program: under a C/ASCII locale ruby
+  # would otherwise refuse to parse the UTF-8 glyph literals below.
+  ruby -ryaml -e '# encoding: utf-8' -e '
     data = YAML.load_file(ARGV[0])
     chains = data["chains"] || {}
     exit 0 if chains.empty?
@@ -164,7 +166,9 @@ baremetal_chain_format_text() {
 baremetal_chain_format_diagram() {
   local chains_yml="$1"
 
-  ruby -ryaml -e '
+  # `# encoding: utf-8` must open the program: under a C/ASCII locale ruby
+  # would otherwise refuse to parse the UTF-8 glyph literals below.
+  ruby -ryaml -e '# encoding: utf-8' -e '
     data = YAML.load_file(ARGV[0])
     chains = data["chains"] || {}
     exit 0 if chains.empty?
@@ -178,6 +182,7 @@ baremetal_chain_format_diagram() {
       arrow = "v"
       ok_g, fail_g, unk_g = "OK", "FAIL", "?"
       dir_g = "->"
+      sep_g = "|"
     else
       tl, tr, bl, br = "┌", "┐", "└", "┘"
       hz, vt = "─", "│"
@@ -185,6 +190,7 @@ baremetal_chain_format_diagram() {
       arrow = "▼"
       ok_g, fail_g, unk_g = "✔", "✘", "?"
       dir_g = "→"
+      sep_g = "·"
     end
 
     # Hop marker: ✔ ok, ✘ failed, ? unchecked/unknown.
@@ -259,7 +265,7 @@ baremetal_chain_format_diagram() {
         status = "unchecked" if status.empty?
         hop_verified = (hop || {})["last_verified"] || "never"
         lines << " " * center + vt
-        lines << " " * center + "#{m} hop #{i + 1} · #{status} · verified #{hop_verified}"
+        lines << " " * center + "#{m} hop #{i + 1} #{sep_g} #{status} #{sep_g} verified #{hop_verified}"
         lines << " " * center + vt
       end
 
@@ -273,7 +279,7 @@ baremetal_chain_format_diagram() {
           status = (hop || {})["status"].to_s
           status = "unchecked" if status.empty?
           hop_verified = (hop || {})["last_verified"] || "never"
-          lines << "  #{m} #{label.call(ips[0])} #{dir_g} #{label.call(ips[t])} (#{ips[t]})  ·  #{status} · verified #{hop_verified}"
+          lines << "  #{m} #{label.call(ips[0])} #{dir_g} #{label.call(ips[t])} (#{ips[t]})  #{sep_g}  #{status} #{sep_g} verified #{hop_verified}"
         end
       end
 
@@ -307,7 +313,7 @@ baremetal_chain_format_diagram() {
     end
     lines << ""
     lines << "Legend:  #{ok_g} ok   #{fail_g} failed   #{unk_g} unchecked   #{dir_g} SSH access direction"
-    lines << "Roles:   origin → intermediate → target"
+    lines << "Roles:   origin #{dir_g} intermediate #{dir_g} target"
     puts ""
     frame.call("Machines", lines)
   ' "$chains_yml"

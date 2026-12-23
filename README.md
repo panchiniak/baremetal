@@ -73,6 +73,7 @@ ln -s "$(pwd)/baremetal" ~/.local/bin/baremetal
 | `baremetal up <name> --fixed-ip` | Same as `up`, but also assigns a static private IP for VM-to-VM networking. |
 | `baremetal up <name> --fixed-ip-public[=<ip>]` | Same as `up`, but also bridges the VM onto your LAN: DHCP (router-assigned IP) by default, or a static LAN IP when given as `=<ip>`. |
 | `baremetal up <name> --high-stamina` / `--low-stamina` | Same as `up`, but with per-machine resource allocation (saved in the registry; falls back to the global install.sh setting when not given). |
+| `baremetal assign <name> [--fixed-ip[=<ip>]] [--fixed-ip-public[=<ip>]] [--reload]` | Give an already-registered VM a private and/or public network address — useful for machines that only answer on `127.0.0.1` via forwarded ports.  `--reload` applies the change immediately. |
 | `baremetal down <name>` | Halt a running VM. |
 | `baremetal ssh <name>` | Open an SSH session to the VM. |
 | `baremetal destroy <name>` | Destroy the VM **and** remove its metadata from the registry. |
@@ -98,6 +99,9 @@ baremetal up dev1 --fixed-ip-public=192.168.129.60
 baremetal up dev1 --low-stamina # create with conservative per-VM resources
 baremetal up default            # start the original default VM (legacy ports)
 baremetal up default --fixed-ip # add a fixed IP to an existing VM
+baremetal assign default --fixed-ip --fixed-ip-public --reload
+                                # give the port-forwarded 'default' VM a
+                                # private IP + LAN (DHCP) IP, applied now
 baremetal ssh dev1              # SSH into dev1
 baremetal down dev1             # halt dev1
 baremetal destroy dev1          # permanently destroy dev1
@@ -162,6 +166,9 @@ ssh vagrant@192.168.56.11
 
 # Add a fixed IP to an existing machine:
 baremetal up default --fixed-ip  # allocates an IP, then starts the VM
+baremetal assign default --fixed-ip
+                                 # same, without starting it
+                                 # (add --reload to apply immediately)
 
 # Check assigned IPs:
 baremetal list                   # FIXED IP column
@@ -243,6 +250,8 @@ baremetal up vm1 --fixed-ip-public=192.168.129.60
 
 # Add/change it on an existing machine (a reload applies the change):
 baremetal up default --fixed-ip-public   # running → vagrant reload default
+baremetal assign default --fixed-ip-public --reload
+                                 # set DHCP bridge and apply immediately
 
 # Check assigned IPs:
 baremetal list                   # PUBLIC IP column
@@ -568,6 +577,8 @@ VM_CPUS=4
 |---|---|
 | `baremetal` | CLI entry point for multi-VM management. |
 | `libexec/baremetal-common.sh` | Shared library (context init, YAML helpers, port allocator, commands). |
+| `libexec/baremetal-chain-format.sh` | `chain-connect --status` formatters (`text`, `diagram`, `json`, `html`). |
+| `libexec/baremetal-chain-viewer.html` | Browser viewer template used by the `html` format (Cytoscape.js + dagre). |
 | `setup-vm-ssh.sh` | Configures VM-to-VM SSH key auth and optional passwordless sudo. |
 | `setup-vm-ssh-chain.sh` | Multi-hop SSH key propagation across a chain of hosts. |
 | `install.sh` | Host bootstrap: Vagrant, VirtualBox, `.env` generation. |

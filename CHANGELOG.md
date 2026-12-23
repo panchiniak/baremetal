@@ -7,6 +7,13 @@ public key bundled at `tools/keys/release-signing.asc`).
 
 ## [Unreleased]
 
+- New `baremetal assign` verb: give an already-registered machine (e.g. one
+  that only answers on `127.0.0.1` via forwarded ports) a `--fixed-ip`
+  and/or `--fixed-ip-public` address — with optional explicit IP values
+  (`--fixed-ip=<ip>`, `--fixed-ip-public=<ip>`), duplicate detection across
+  machines, warnings for out-of-range / reserved host-only addresses, and
+  `--reload` to apply the change immediately (`vagrant reload` on a running
+  machine, `vagrant up` otherwise).
 - `chain-connect --status` now supports `--format text|diagram|json|html`
   (with `--diagram` / `--json` / `--html` shortcuts):
   - `diagram` renders the topology as a drawing made of text (UTF-8 box
